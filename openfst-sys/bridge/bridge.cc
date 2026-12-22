@@ -128,6 +128,16 @@ static_assert(fst::kSTTableMagicNumber == 2125656924, "sttable magic changed");
 static_assert(fst::kSTListMagicNumber == 5656924, "stlist magic changed");
 static_assert(fst::kSTTableFileVersion == 1, "sttable version changed");
 static_assert(fst::kSTListFileVersion == 1, "stlist version changed");
+// The `kPush*` and `kEncode*` flag bytes mirror the literals in
+// `openfst/src/ops.rs` (`PushOptions::flags` and `EncodeFlags::bits`).
+static_assert(fst::kPushWeights == 0x01, "kPushWeights changed");
+static_assert(fst::kPushLabels == 0x02, "kPushLabels changed");
+static_assert(fst::kPushRemoveTotalWeight == 0x04,
+              "kPushRemoveTotalWeight changed");
+static_assert(fst::kPushRemoveCommonAffix == 0x08,
+              "kPushRemoveCommonAffix changed");
+static_assert(fst::kEncodeLabels == 0x01, "kEncodeLabels changed");
+static_assert(fst::kEncodeWeights == 0x02, "kEncodeWeights changed");
 
 namespace {
 
@@ -2147,6 +2157,21 @@ void fst_minimize(FstHandle &fst, float delta, bool allow_nondet) {
   check_delta(delta, "minimize");
   auto &target = mutable_fst(fst, "minimize");
   check(target, "minimize", capture);
+  if (target.Start() != fst::kNoStateId) {
+    // A weighted acceptor or a transducer is weight-pushed (to the initial
+    // state) inside `fst::Minimize`; a negative cycle makes the shortest
+    // distances non-members, which that `Push` does not report, and the
+    // resulting NaN weights would reach `ArcSort` (`std::sort` with an
+    // inconsistent comparator). Checking the distances first makes it a
+    // clean error instead.
+    const uint64_t props =
+        target.Properties(fst::kWeighted | fst::kAcceptor, true);
+    if ((props & fst::kWeighted) || !(props & fst::kAcceptor)) {
+      (void)checked_shortest_distance(target, /*reverse=*/true, delta,
+                                      /*first_path=*/false, "minimize",
+                                      capture);
+    }
+  }
   fst::Minimize<StdArc>(&target, nullptr, delta, allow_nondet);
   validate_fst(target, "minimize", capture);
 }
@@ -2161,10 +2186,11 @@ std::unique_ptr<FstHandle> push(const FstHandle &fst, uint8_t push_flags,
     fail("push: unknown push flags " + std::to_string(push_flags));
   }
   check(*fst.fst, "push", capture);
-  if ((push_flags & fst::kPushWeights) && !(push_flags & fst::kPushLabels) &&
+  if ((push_flags & fst::kPushWeights) &&
       fst.fst->Start() != fst::kNoStateId) {
-    // Weight pushing reweights by the shortest distances; a negative cycle
-    // makes them non-members, which `fst::Push` does not report.
+    // Weight pushing (alone or combined with label pushing) reweights by
+    // the shortest distances; a negative cycle makes them non-members,
+    // which `fst::Push` does not report.
     (void)checked_shortest_distance(*fst.fst, /*reverse=*/!to_final, delta,
                                     /*first_path=*/false, "push", capture);
   }

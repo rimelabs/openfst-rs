@@ -412,6 +412,51 @@ fn push_moves_weights_and_keeps_path_totals() {
     );
 }
 
+/// A deterministic two-state FST whose start state has a self-loop of
+/// weight -1e38: the shortest distances overflow to -inf, which OpenFST
+/// reports as `NoWeight`. With `olabel` equal to the input labels it is a
+/// weighted acceptor, otherwise a transducer.
+fn diverging_negative_cycle(transducer: bool) -> Fst {
+    let mut fst = Fst::new();
+    let start = fst.add_state();
+    let end = fst.add_state();
+    fst.set_start(start).unwrap();
+    fst.set_final(end, Weight::ONE).unwrap();
+    let olabel = |ilabel: i32| if transducer { ilabel + 10 } else { ilabel };
+    fst.add_arc(start, tr(1, olabel(1), -1e38, start.raw()))
+        .unwrap();
+    fst.add_arc(start, tr(2, olabel(2), 0.0, end.raw()))
+        .unwrap();
+    fst
+}
+
+#[test]
+fn minimize_and_push_refuse_diverging_negative_cycles() {
+    // `fst::Minimize` weight-pushes a weighted acceptor or a transducer
+    // before partitioning; the diverging distances would otherwise turn
+    // into NaN arc weights and reach `ArcSort`. The bridge checks the
+    // distances first, so the result is an error, not a crash.
+    for transducer in [false, true] {
+        let mut fst = diverging_negative_cycle(transducer);
+        assert_operation(fst.minimize(), Operation::Minimize);
+        let mut fst = diverging_negative_cycle(transducer);
+        assert_operation(
+            fst.minimize_with(&MinimizeOptions::new()),
+            Operation::Minimize,
+        );
+    }
+
+    // Combined weight and label pushing reweights too, in either direction.
+    let fst = diverging_negative_cycle(false);
+    for reweight_type in [ReweightType::ToInitial, ReweightType::ToFinal] {
+        let options = PushOptions::new()
+            .with_push_weights(true)
+            .with_push_labels(true)
+            .with_reweight_type(reweight_type);
+        assert_operation(push(&fst, &options), Operation::Push);
+    }
+}
+
 #[test]
 fn isomorphic_and_equal_compare_structure() {
     let original = nondeterministic();
