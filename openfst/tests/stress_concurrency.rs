@@ -13,25 +13,28 @@ use std::sync::Arc;
 use std::thread;
 
 use openfst::{
-    compose, n_best, shortest_path, Far, Fst, FstView, LinearFst, NBestConfig, SortOrder,
-    SortedFst, Weight,
+    compose, n_best, shortest_path, Far, FarType, Fst, FstView, Label, LinearFst, NBestOptions,
+    SortOrder, SortedFst, Tr, Weight,
 };
 
 mod common;
 
 const THREADS: usize = 16;
+const N_BEST: usize = 8;
 
-type Analysis = (Vec<i32>, BTreeSet<(Vec<i32>, Vec<i32>, String)>);
+type Analysis = (Vec<Label>, BTreeSet<(Vec<Label>, Vec<Label>, String)>);
 
 /// One-best output labels and the n-best set of (input labels, output
 /// labels, weight). Equal-weight tie *order* is not portable, so the n-best
 /// is compared as a set.
-fn analyze(grammar: &SortedFst, sentence: &[u8], config: &NBestConfig) -> Analysis {
-    let input = LinearFst::from_bytes(sentence).unwrap().to_fst();
+fn analyze(grammar: &SortedFst, sentence: &[u8], options: &NBestOptions) -> Analysis {
+    let input = LinearFst::from_bytes(sentence).unwrap().to_fst().unwrap();
     let mut lattice = compose(&input, grammar).unwrap();
     lattice.rm_epsilon().unwrap();
-    let best = shortest_path(&lattice).unwrap();
-    let paths = n_best(&lattice, config).unwrap();
+    let best = shortest_path(&lattice)
+        .unwrap()
+        .expect("the grammar accepts the sentence");
+    let paths = n_best(&lattice, N_BEST, options).unwrap();
     (
         best.output_labels().collect(),
         paths
@@ -52,7 +55,8 @@ fn analyze(grammar: &SortedFst, sentence: &[u8], config: &NBestConfig) -> Analys
 /// copies, and re-freezing into a new `SortedFst`.
 fn read_everything(grammar: &SortedFst) -> (u64, usize, usize, bool) {
     let properties = grammar.properties();
-    let arcs_from_start = grammar.arcs(grammar.start()).unwrap().count();
+    let start = grammar.start().expect("a grammar has a start state");
+    let arcs_from_start = grammar.arcs(start).unwrap().count();
     let total = grammar.num_arcs_total();
     let has_symbols = grammar.output_symbols().unwrap().is_some();
     let copy: Fst = grammar.to_fst().unwrap();
@@ -62,10 +66,10 @@ fn read_everything(grammar: &SortedFst) -> (u64, usize, usize, bool) {
     (properties.bits(), arcs_from_start, total, has_symbols)
 }
 
-fn stress(grammar: Arc<SortedFst>, sentences: Vec<Vec<u8>>, config: NBestConfig, rounds: usize) {
+fn stress(grammar: Arc<SortedFst>, sentences: Vec<Vec<u8>>, options: NBestOptions, rounds: usize) {
     let expected: Vec<Analysis> = sentences
         .iter()
-        .map(|sentence| analyze(&grammar, sentence, &config))
+        .map(|sentence| analyze(&grammar, sentence, &options))
         .collect();
     let expected_reads = read_everything(&grammar);
 
@@ -81,7 +85,7 @@ fn stress(grammar: Arc<SortedFst>, sentences: Vec<Vec<u8>>, config: NBestConfig,
                     if thread_index % 2 == 1 {
                         assert_eq!(read_everything(&grammar), expected_reads);
                     }
-                    let actual = analyze(&grammar, &sentences[index], &config);
+                    let actual = analyze(&grammar, &sentences[index], &options);
                     assert_eq!(
                         actual, expected[index],
                         "thread {thread_index} round {round} sentence {index}"
@@ -101,9 +105,7 @@ fn stress(grammar: Arc<SortedFst>, sentences: Vec<Vec<u8>>, config: NBestConfig,
 fn toy_grammar_sixteen_threads_mixed_reads() {
     let far = Far::open(common::testdata("toy_classify.far")).unwrap();
     let grammar = Arc::new(
-        far.get("TOKENIZE_AND_CLASSIFY")
-            .unwrap()
-            .into_sorted(SortOrder::InputLabel)
+        far.get_sorted("TOKENIZE_AND_CLASSIFY", SortOrder::InputLabel)
             .unwrap(),
     );
     let sentences: Vec<Vec<u8>> = [
@@ -116,7 +118,7 @@ fn toy_grammar_sixteen_threads_mixed_reads() {
     .iter()
     .map(|sentence| sentence.to_vec())
     .collect();
-    stress(grammar, sentences, NBestConfig::new(8), 200);
+    stress(grammar, sentences, NBestOptions::new(), 200);
 }
 
 fn english_far_directory() -> Option<PathBuf> {
@@ -132,9 +134,7 @@ fn english_grammar_sixteen_threads_mixed_reads() {
     };
     let far = Far::open(directory.join("tokenize_and_classify.far")).unwrap();
     let grammar = Arc::new(
-        far.get("TOKENIZE_AND_CLASSIFY")
-            .unwrap()
-            .into_sorted(SortOrder::InputLabel)
+        far.get_sorted("TOKENIZE_AND_CLASSIFY", SortOrder::InputLabel)
             .unwrap(),
     );
     let sentences: Vec<Vec<u8>> = [
@@ -146,8 +146,8 @@ fn english_grammar_sixteen_threads_mixed_reads() {
     .iter()
     .map(|sentence| sentence.to_vec())
     .collect();
-    let config = NBestConfig::new(8).with_prune_threshold(Weight::new(210.0));
-    stress(grammar, sentences, config, 12);
+    let options = NBestOptions::new().with_prune_threshold(Weight::new(210.0));
+    stress(grammar, sentences, options, 12);
 }
 
 #[test]
@@ -163,9 +163,9 @@ fn far_shared_across_threads() {
                 for round in 0..100 {
                     match (thread_index + round) % 5 {
                         0 => assert_eq!(far.entry_names().unwrap(), expected_names),
-                        1 => assert!(far.contains("TOKENIZE_AND_CLASSIFY")),
-                        2 => assert!(!far.contains("MISSING")),
-                        3 => assert_eq!(far.far_type().unwrap(), "sttable"),
+                        1 => assert!(far.contains("TOKENIZE_AND_CLASSIFY").unwrap()),
+                        2 => assert!(!far.contains("MISSING").unwrap()),
+                        3 => assert_eq!(far.far_type(), FarType::StTable),
                         _ => assert_eq!(
                             far.get("TOKENIZE_AND_CLASSIFY").unwrap().num_states(),
                             expected_states
@@ -195,8 +195,8 @@ fn mutable_fst_moves_between_threads() {
         let mut fst = fst;
         let end = fst.add_state();
         fst.set_final(end, Weight::ONE).unwrap();
-        fst.add_arc(0, openfst::Arc::new(1, 2, Weight::new(0.5), end))
-            .unwrap();
+        let tr = Tr::new(Label::from(1u8), Label::from(2u8), Weight::new(0.5), end);
+        fst.add_arc(start, tr).unwrap();
         fst
     })
     .join()

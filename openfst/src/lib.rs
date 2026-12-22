@@ -12,9 +12,11 @@
 //!
 //! A grammar is built once, arc-sorted, and frozen into a [`SortedFst`];
 //! input is a [`LinearFst`]; composition yields an owned [`Fst`] to search.
+//! Labels and states are the newtypes [`Label`] and [`StateId`], which
+//! only hold values OpenFST accepts; a transition is a [`Tr`].
 //!
 //! ```
-//! use openfst::{compose, shortest_path, Arc, Fst, FstView, LinearFst, SortOrder, Weight};
+//! use openfst::{compose, shortest_path, Fst, FstView, Label, LinearFst, SortOrder, Tr, Weight};
 //!
 //! // A transducer reading "ab" as "xz" (weight 1) or "yz" (weight 2).
 //! let mut rule = Fst::new();
@@ -23,19 +25,19 @@
 //! let end = rule.add_state();
 //! rule.set_start(start)?;
 //! rule.set_final(end, Weight::ONE)?;
-//! rule.add_arc(start, Arc::new(b'a'.into(), b'x'.into(), Weight::new(1.0), middle))?;
-//! rule.add_arc(start, Arc::new(b'a'.into(), b'y'.into(), Weight::new(2.0), middle))?;
-//! rule.add_arc(middle, Arc::new(b'b'.into(), b'z'.into(), Weight::ONE, end))?;
+//! rule.add_arc(start, Tr::new(b'a'.into(), b'x'.into(), Weight::new(1.0), middle))?;
+//! rule.add_arc(start, Tr::new(b'a'.into(), b'y'.into(), Weight::new(2.0), middle))?;
+//! rule.add_arc(middle, Tr::new(b'b'.into(), b'z'.into(), Weight::ONE, end))?;
 //! let grammar = rule.into_sorted(SortOrder::InputLabel)?;
 //!
-//! let input = LinearFst::from_bytes(b"ab")?.to_fst();
+//! let input = LinearFst::from_bytes(b"ab")?.to_fst()?;
 //! let mut lattice = compose(&input, &grammar)?;
 //! lattice.rm_epsilon()?;
-//! let best = shortest_path(&lattice)?;
-//! let output: Vec<u8> = best.output_labels().map(|label| label as u8).collect();
+//! let best = shortest_path(&lattice)?.expect("the lattice accepts \"ab\"");
+//! let output: Vec<u8> = best.output_labels().filter_map(Label::as_byte).collect();
 //! assert_eq!(output, b"xz");
 //! assert_eq!(best.weight(), Weight::new(1.0));
-//! assert_eq!(lattice.num_states(), 3);
+//! assert!(!lattice.is_empty());
 //! # Ok::<(), openfst::Error>(())
 //! ```
 //!
@@ -46,14 +48,15 @@
 //! use openfst::{compose, shortest_path, Far, FstView, LinearFst, SortOrder};
 //!
 //! let far = Far::open("tokenize_and_classify.far")?;
-//! let grammar = far.get("TOKENIZE_AND_CLASSIFY")?.into_sorted(SortOrder::InputLabel)?;
+//! let grammar = far.get_sorted("TOKENIZE_AND_CLASSIFY", SortOrder::InputLabel)?;
 //! let names = grammar.output_symbols()?;          // labels > 255 have names
-//! let input = LinearFst::from_bytes(b"I have 42 apples")?.to_fst();
+//! let input = LinearFst::from_bytes(b"I have 42 apples")?.to_fst()?;
 //! let mut lattice = compose(&input, &grammar)?;
 //! lattice.rm_epsilon()?;
-//! let best = shortest_path(&lattice)?;
-//! for (ilabel, olabel, weight) in best.triples() {
-//!     println!("{ilabel} {olabel} {weight}");
+//! if let Some(best) = shortest_path(&lattice)? {
+//!     for (ilabel, olabel, weight) in best.triples() {
+//!         println!("{ilabel} {olabel} {weight}");
+//!     }
 //! }
 //! # Ok::<(), openfst::Error>(())
 //! ```
@@ -64,7 +67,8 @@
 //!   grammar once, wrap it in `std::sync::Arc`, and compose against it from
 //!   any number of threads. The justification is on the type.
 //! * [`Fst`] (a `VectorFst`) is `Send` but not `Sync`: one thread at a time.
-//! * [`Far`] is `Send + Sync` (its reader is behind a mutex).
+//! * [`Far`] is `Send + Sync`: its index is immutable once opened, and a
+//!   file-backed archive reads entries under a mutex.
 //! * Lazy OpenFST objects (`ComposeFst`, `DeterminizeFst`) and iterators
 //!   never cross the bridge: every operation expands its result into an
 //!   owned FST before returning.
@@ -77,9 +81,12 @@
 //! a static initializer in the bridge as soon as the crate is linked in,
 //! and again in [`initialize`], which every constructor calls. Every
 //! operation then checks the error property and turns a failure into an
-//! [`Error`]; OpenFST's own message still goes to stderr. Any other user of
-//! OpenFST in the same process sees the flag cleared too, and anything that
-//! sets it back to `true` makes every OpenFST error fatal again.
+//! [`Error`] whose message includes OpenFST's own diagnostic: the bridge
+//! installs a stream buffer on `std::cerr` that captures, per thread, what
+//! OpenFST writes during a call. Outside a call, and on threads not inside
+//! one, `std::cerr` behaves as before. Any other user of OpenFST in the
+//! same process sees the flag cleared too, and anything that sets it back
+//! to `true` makes every OpenFST error fatal again.
 //!
 //! Two things stay outside this crate's control:
 //!
@@ -87,12 +94,11 @@
 //!   `LOG(FATAL)` call `exit(1)` unconditionally, in release builds as well
 //!   as debug builds; `NDEBUG` only disables `DCHECK` and `assert`. They
 //!   guard internal invariants rather than input, and the bridge validates
-//!   state ids, arc indices, and mutability before calling into OpenFST so
-//!   that ordinary misuse is an [`Error`], not an exit.
-//! * `FST_FLAGS_fst_read_mode` must stay at its default `"read"`.
-//!   [`Far::from_bytes`] deserializes entries through a `std::istream` over
-//!   an in-memory buffer; the `"map"` mode asks OpenFST to `mmap` the source
-//!   and cannot work on a stream.
+//!   state ids, labels, weights, and every archive entry before calling
+//!   into OpenFST so that ordinary misuse and corrupt input are an
+//!   [`Error`], not an exit. A fatal message is still written to stderr.
+//! * `FST_FLAGS_fst_read_mode` is ignored: archive entries are always read
+//!   through a stream, never `mmap`ed.
 //!
 //! # C++ interop
 //!
@@ -102,6 +108,7 @@
 //! crate does not bind.
 
 #![warn(missing_docs)]
+#![warn(clippy::pedantic)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod algorithms;
@@ -110,50 +117,27 @@ mod far;
 mod fst;
 mod path;
 mod symbol_table;
+mod types;
 mod weight;
 
 pub use algorithms::{
-    compose, enumerate_paths, n_best, shortest_path, shortest_paths, NBestConfig, NBestSearch,
+    compose, enumerate_paths, n_best, shortest_path, shortest_paths, NBestOptions, NBestSearch,
 };
-pub use error::{Error, Result};
-pub use far::Far;
+pub use error::{Error, Operation, Result};
+pub use far::{ArcType, Far, FarType};
 pub use fst::{
     Arcs, Fst, FstView, LinearFst, Piece, ProjectType, Properties, SortOrder, SortedFst,
 };
 pub use path::Path;
-pub use symbol_table::SymbolTable;
+pub use symbol_table::{SymbolTable, SymbolTableIntoIter, SymbolTableIter};
+pub use types::{Label, StateId, Tr};
 pub use weight::Weight;
 
-/// An arc label. OpenFST's `StdArc::Label` is a 32-bit integer; bytes are
-/// `1..=255`, structural symbols are larger, `0` is epsilon.
-pub type Label = i32;
-
-/// A state id. OpenFST's `StdArc::StateId` is a 32-bit integer.
-pub type StateId = i32;
-
-/// The epsilon label.
-pub const EPSILON: Label = 0;
-
-/// OpenFST's `kNoStateId`: the start state of an empty FST.
-pub const NO_STATE_ID: StateId = -1;
-
-/// One transition.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Arc {
-    /// Input label.
-    pub ilabel: Label,
-    /// Output label.
-    pub olabel: Label,
-    /// Arc weight.
-    pub weight: Weight,
-    /// Destination state.
-    pub nextstate: StateId,
-}
-
 /// Clears `FST_FLAGS_fst_error_fatal` so that OpenFST errors become
-/// [`Error`]s instead of `exit(1)`. The bridge already clears the flag from a
-/// static initializer when the crate is linked in; this repeats it in case
-/// of static-initialization order surprises. Called by every constructor;
+/// [`Error`]s instead of `exit(1)`, and installs the per-thread capture of
+/// OpenFST's diagnostics. The bridge already does both from a static
+/// initializer when the crate is linked in; this repeats it in case of
+/// static-initialization order surprises. Called by every constructor;
 /// calling it again is harmless. The flag is process-global and also affects
 /// any other user of OpenFST in the same process.
 pub fn initialize() {

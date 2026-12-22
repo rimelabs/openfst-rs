@@ -54,9 +54,14 @@ fn non_utf8_symbol_name_is_an_error_not_an_abort() {
         let far = Far::open(path).unwrap();
         let grammar = far.get("TOKENIZE_AND_CLASSIFY").unwrap();
         match grammar.output_symbols() {
-            Err(Error::InvalidUtf8 { what, bytes }) => {
+            Err(Error::InvalidUtf8 {
+                what,
+                bytes,
+                source,
+            }) => {
                 assert_eq!(what, "symbol table name for label 97");
                 assert_eq!(bytes, vec![0xff, 0xfe, 0xfd, 0xfc]);
+                assert_eq!(source.valid_up_to(), 0);
                 println!("child: output_symbols returned InvalidUtf8 as expected");
             }
             other => panic!("expected InvalidUtf8, got {other:?}"),

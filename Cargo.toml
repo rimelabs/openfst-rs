@@ -1,3 +1,4 @@
 [workspace]
 members = ["openfst-sys", "openfst"]
+exclude = ["fuzz"]
 resolver = "2"

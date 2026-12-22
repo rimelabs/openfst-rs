@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use openfst::{
-    compose, n_best, shortest_path, Far, FstView, LinearFst, NBestConfig, SortOrder, SymbolTable,
-    Weight,
+    compose, n_best, shortest_path, Far, FstView, Label, LinearFst, NBestOptions, SortOrder,
+    SymbolTable, Weight,
 };
 
 const SENTENCE: &[u8] = b"The meeting is at 4:30 on May 12, 2024 and costs $4.20.";
@@ -28,11 +28,11 @@ fn far_directory() -> Option<PathBuf> {
 
 /// Renders labels as text: a label in `1..=255` is that byte, any other is
 /// its name in `table` (or its number) in square brackets.
-fn render(labels: impl IntoIterator<Item = i32>, table: &SymbolTable) -> String {
+fn render(labels: impl IntoIterator<Item = Label>, table: &SymbolTable) -> String {
     let mut out = Vec::new();
     for label in labels {
-        match u8::try_from(label) {
-            Ok(byte) if byte != 0 => out.push(byte),
+        match label.as_byte() {
+            Some(byte) if byte != 0 => out.push(byte),
             _ => {
                 out.push(b'[');
                 match table.name(label) {
@@ -66,7 +66,7 @@ fn classify_and_verbalize_english() {
     let loaded = started.elapsed();
     eprintln!(
         "classifier: {} {} states; open+get {:.1} ms, sort+const {:.1} ms, load total {:.1} ms",
-        far.far_type().unwrap(),
+        far.far_type(),
         states,
         opened.as_secs_f64() * 1e3,
         (loaded - opened).as_secs_f64() * 1e3,
@@ -81,7 +81,7 @@ fn classify_and_verbalize_english() {
             .unwrap_or_else(|| "none".to_owned())
     );
 
-    let input = LinearFst::from_bytes(SENTENCE).unwrap().to_fst();
+    let input = LinearFst::from_bytes(SENTENCE).unwrap().to_fst().unwrap();
     let mut compose_times = Vec::new();
     let mut lattice = None;
     for _ in 0..5 {
@@ -103,7 +103,9 @@ fn classify_and_verbalize_english() {
     );
 
     let started = Instant::now();
-    let best = shortest_path(&lattice).unwrap();
+    let best = shortest_path(&lattice)
+        .unwrap()
+        .expect("the classifier accepts the sentence");
     let best_time = started.elapsed();
     eprintln!(
         "one-best: {:.2} ms, {} arcs, weight {}",
@@ -113,19 +115,19 @@ fn classify_and_verbalize_english() {
     );
     assert_eq!(
         best.input_labels()
-            .map(|label| label as u8)
+            .filter_map(Label::as_byte)
             .collect::<Vec<_>>(),
         SENTENCE,
         "the best path consumes exactly the sentence"
     );
-    assert!(best.weight().value().is_finite());
+    assert!(best.weight().is_finite());
 
-    let config = NBestConfig::new(8).with_prune_threshold(Weight::new(210.0));
+    let options = NBestOptions::new().with_prune_threshold(Weight::new(210.0));
     let mut n_best_times = Vec::new();
     let mut paths = Vec::new();
     for _ in 0..5 {
         let started = Instant::now();
-        paths = n_best(&lattice, &config).unwrap();
+        paths = n_best(&lattice, 8, &options).unwrap();
         n_best_times.push(started.elapsed().as_secs_f64() * 1e3);
     }
     eprintln!(
@@ -135,7 +137,7 @@ fn classify_and_verbalize_english() {
             .map(|ms| format!("{ms:.2}"))
             .collect::<Vec<_>>(),
         paths.len(),
-        paths.iter().map(|path| path.len()).sum::<usize>()
+        paths.iter().map(openfst::Path::len).sum::<usize>()
     );
     assert!(!paths.is_empty());
     assert!(paths.len() <= 8);
@@ -164,7 +166,7 @@ fn classify_and_verbalize_english() {
     for path in &paths {
         assert_eq!(
             path.input_labels()
-                .map(|label| label as u8)
+                .filter_map(Label::as_byte)
                 .collect::<Vec<_>>(),
             SENTENCE,
             "every n-best path consumes exactly the sentence"
@@ -174,11 +176,7 @@ fn classify_and_verbalize_english() {
             "paths come best first"
         );
         previous = path.weight();
-        let sequence: Vec<(i32, i32)> = path
-            .arcs()
-            .iter()
-            .map(|arc| (arc.ilabel, arc.olabel))
-            .collect();
+        let sequence: Vec<(Label, Label)> = path.iter().map(|tr| (tr.ilabel, tr.olabel)).collect();
         assert!(sequences.insert(sequence), "n-best paths are distinct");
     }
     if let Some(table) = &table {

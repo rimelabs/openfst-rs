@@ -5,17 +5,22 @@
 //   * Every function that runs an OpenFST operation checks the `kError`
 //     property afterwards and throws `std::runtime_error` (which cxx turns
 //     into `Result::Err` on the Rust side). OpenFST itself never throws; it
-//     logs to stderr and sets the property, and with `fst_error_fatal` left
-//     at its default it would `exit(1)` -- `initialize()` clears that flag.
+//     logs to `std::cerr` and sets the property, and with `fst_error_fatal`
+//     left at its default it would `exit(1)` -- `initialize()` clears that
+//     flag. The log output is captured per thread (see `bridge.cc`) and
+//     included in the exception message.
 //   * Opaque types are plain structs owning `std::unique_ptr`s so that cxx's
 //     `UniquePtr<T>` maps onto them directly.
 //   * No lazy FST (ComposeFst, DeterminizeFst) ever escapes a function: they
 //     are expanded into a VectorFst inside the call.
+//   * Every bridge function that can fail is declared with `Result` on the
+//     Rust side; none is `noexcept`, so no failure reaches `std::terminate`.
 
 #ifndef OPENFST_RS_BRIDGE_H_
 #define OPENFST_RS_BRIDGE_H_
 
 #include <cstdint>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -27,7 +32,6 @@
 #include <fst/const-fst.h>
 #include <fst/encode.h>
 #include <fst/expanded-fst.h>
-#include <fst/extensions/far/far.h>
 #include <fst/vector-fst.h>
 
 namespace openfst_rs {
@@ -41,24 +45,26 @@ struct NBestOutcome;
 using StdExpandedFst = fst::ExpandedFst<fst::StdArc>;
 using StdVectorFst = fst::VectorFst<fst::StdArc>;
 
-// An open FAR, either path-backed (OpenFST's `FarReader`, whose
-// `Find`/`Next` cursor is not const-safe: the mutex serializes every access
-// so the Rust side can expose `&self` methods and declare the type `Sync`)
-// or bytes-backed: an in-memory `sttable` whose key index is parsed once and
-// whose entries are read from `bytes` through `Fst::Read(std::istream&)`.
-// OpenFST's own reader only opens files, so bytes that must never touch
-// disk take the second form.
+// An open `sttable` FAR, either file-backed (`file` open for the archive's
+// lifetime; `far_get` seeks and reads under `mutex`) or bytes-backed (`file`
+// null, entries read from `bytes` through a read-only stream buffer with no
+// locking at all). The key index is parsed and bounds-checked once on open;
+// `entries` (key and absolute offset, ascending by key), `entries_end` (the
+// end of the entry region, past which no entry may read), `far_type` and
+// `arc_type` are immutable afterwards and read without the mutex.
 struct FarReader {
-  std::unique_ptr<fst::FarReader<fst::StdArc>> reader;  // null when bytes-backed
-  std::string bytes;
-  std::vector<std::pair<std::string, int64_t>> entries;  // key, offset; sorted
+  std::unique_ptr<std::ifstream> file;  // null when bytes-backed
+  uint64_t entries_end = 0;
+  uint8_t far_type = 0;  // 0 = sttable, 1 = stlist, 2 = fst
   std::string arc_type;
+  std::vector<uint8_t> bytes;
+  std::vector<std::pair<std::string, int64_t>> entries;
   mutable std::mutex mutex;
 };
 
 // An owned FST. `vector` is non-null when `fst` is a `VectorFst` (mutable);
 // it is null for the arc-sorted, immutable `ConstFst` produced by
-// `fst_to_const`.
+// `fst_to_const` and `far_get_sorted`.
 struct FstHandle {
   std::unique_ptr<StdExpandedFst> fst;
   StdVectorFst *vector = nullptr;
@@ -82,11 +88,13 @@ void initialize();
 
 std::unique_ptr<FarReader> far_open(rust::Slice<const uint8_t> path);
 std::unique_ptr<FarReader> far_open_bytes(rust::Slice<const uint8_t> bytes);
-rust::String far_type_name(const FarReader &reader);
+uint8_t far_type(const FarReader &reader);
 rust::String far_arc_type(const FarReader &reader);
 rust::Vec<Bytes> far_entry_names(const FarReader &reader);
 bool far_contains(const FarReader &reader, rust::Str key);
 std::unique_ptr<FstHandle> far_get(const FarReader &reader, rust::Str key);
+std::unique_ptr<FstHandle> far_get_sorted(const FarReader &reader,
+                                          rust::Str key, bool by_input);
 
 std::unique_ptr<FstHandle> fst_new();
 std::unique_ptr<FstHandle> fst_linear(rust::Slice<const int32_t> labels);
@@ -97,7 +105,8 @@ int32_t fst_start(const FstHandle &fst);
 int32_t fst_num_states(const FstHandle &fst);
 float fst_final_weight(const FstHandle &fst, int32_t state);
 int32_t fst_num_arcs(const FstHandle &fst, int32_t state);
-Arc fst_arc(const FstHandle &fst, int32_t state, int32_t index);
+rust::Vec<Arc> fst_arcs(const FstHandle &fst, int32_t state);
+uint64_t fst_num_arcs_total(const FstHandle &fst);
 uint64_t fst_properties(const FstHandle &fst, uint64_t mask, bool test);
 bool fst_has_input_symbols(const FstHandle &fst);
 bool fst_has_output_symbols(const FstHandle &fst);
@@ -124,6 +133,8 @@ std::unique_ptr<NBestSearch> n_best_search(const FstHandle &lattice,
                                            int32_t state_cap, float delta);
 NBestOutcome n_best_paths(const NBestSearch &search, int32_t n);
 PathSet n_best_one_best(const NBestSearch &search);
+bool n_best_state_cap_exceeded(const NBestSearch &search);
+int32_t n_best_determinized_states(const NBestSearch &search);
 
 // Raw-pointer interop with other C++ code linked into the same binary.
 //

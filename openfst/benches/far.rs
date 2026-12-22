@@ -11,7 +11,7 @@ use std::path::Path;
 
 use criterion::{criterion_group, criterion_main, Criterion};
 use openfst::{
-    compose, n_best, shortest_path, Far, LinearFst, NBestConfig, SortOrder, SortedFst, Weight,
+    compose, n_best, shortest_path, Far, LinearFst, NBestOptions, SortOrder, SortedFst, Weight,
 };
 
 struct Setup {
@@ -50,9 +50,7 @@ fn setup() -> Setup {
 fn load(setup: &Setup) -> SortedFst {
     Far::open(&setup.path)
         .unwrap()
-        .get(&setup.entry)
-        .unwrap()
-        .into_sorted(SortOrder::InputLabel)
+        .get_sorted(&setup.entry, SortOrder::InputLabel)
         .unwrap()
 }
 
@@ -61,6 +59,9 @@ fn bench_load(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group("load");
     group.bench_function("open_and_get", |bencher| {
         bencher.iter(|| Far::open(&setup.path).unwrap().get(&setup.entry).unwrap())
+    });
+    group.bench_function("open_and_get_sorted", |bencher| {
+        bencher.iter(|| load(&setup))
     });
     group.bench_function("into_sorted", |bencher| {
         bencher.iter_batched(
@@ -75,13 +76,16 @@ fn bench_load(criterion: &mut Criterion) {
 fn bench_search(criterion: &mut Criterion) {
     let setup = setup();
     let grammar = load(&setup);
-    let input = LinearFst::from_bytes(&setup.sentence).unwrap().to_fst();
+    let input = LinearFst::from_bytes(&setup.sentence)
+        .unwrap()
+        .to_fst()
+        .unwrap();
     let lattice = {
         let mut lattice = compose(&input, &grammar).unwrap();
         lattice.rm_epsilon().unwrap();
         lattice
     };
-    let config = NBestConfig::new(8).with_prune_threshold(Weight::new(210.0));
+    let options = NBestOptions::new().with_prune_threshold(Weight::new(210.0));
 
     let mut group = criterion.benchmark_group("search");
     group.bench_function("compose", |bencher| {
@@ -98,7 +102,7 @@ fn bench_search(criterion: &mut Criterion) {
         bencher.iter(|| shortest_path(&lattice).unwrap())
     });
     group.bench_function("n_best_8", |bencher| {
-        bencher.iter(|| n_best(&lattice, &config).unwrap())
+        bencher.iter(|| n_best(&lattice, 8, &options).unwrap())
     });
     group.finish();
 }

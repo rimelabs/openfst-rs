@@ -24,9 +24,10 @@ and a broader algorithm surface than this crate exposes.
   paths, and determinization behave exactly as they do in the C++ tools
   and in Python bindings such as `pynini`. Grammars and expected outputs
   produced with those tools carry over without surprises.
-- **Native FAR reading.** `Far` opens OpenFST's `sttable`, `stlist`, and
-  single-`fst` archives from a path, and `Far::from_bytes` reads an
-  in-memory `sttable` archive without touching the filesystem.
+- **Native FAR reading.** `Far::open` reads OpenFST's `sttable` archives
+  from a path and `Far::from_bytes` reads one already in memory, without
+  touching the filesystem. Both validate the archive the same way (see
+  [FAR support](#far-support)).
 
 Only `fst::StdArc` (tropical weights) is instantiated.
 
@@ -40,7 +41,7 @@ openfst = "0.1"
 Build two small transducers by hand, compose them, and read the best path:
 
 ```rust
-use openfst::{compose, shortest_path, Arc, Fst, FstView, SortOrder, Weight};
+use openfst::{compose, shortest_path, Fst, FstView, Label, SortOrder, Tr, Weight};
 
 fn main() -> openfst::Result<()> {
     // "a" -> "b" with cost 0.5.
@@ -49,7 +50,7 @@ fn main() -> openfst::Result<()> {
     let s1 = left.add_state();
     left.set_start(s0)?;
     left.set_final(s1, Weight::ONE)?;
-    left.add_arc(s0, Arc::new(1, 2, Weight::new(0.5), s1))?;
+    left.add_arc(s0, Tr::new(b'a'.into(), b'b'.into(), Weight::new(0.5), s1))?;
 
     // "b" -> "c" with cost 1.0, arc-sorted on its input side for composition.
     let mut right = Fst::new();
@@ -57,16 +58,18 @@ fn main() -> openfst::Result<()> {
     let t1 = right.add_state();
     right.set_start(t0)?;
     right.set_final(t1, Weight::ONE)?;
-    right.add_arc(t0, Arc::new(2, 3, Weight::new(1.0), t1))?;
+    right.add_arc(t0, Tr::new(b'b'.into(), b'c'.into(), Weight::new(1.0), t1))?;
     let right = right.into_sorted(SortOrder::InputLabel)?;
 
     let lattice = compose(&left, &right)?;
-    let best = shortest_path(&lattice)?;
+    assert!(!lattice.is_empty());
+    let best = shortest_path(&lattice)?.expect("the lattice accepts \"a\"");
     for (ilabel, olabel, weight) in best.triples() {
         println!("{ilabel} -> {olabel} ({weight})");
     }
     println!("total cost {}", best.weight());
-    assert_eq!(lattice.num_states(), 2);
+    let output: Vec<u8> = best.output_labels().filter_map(Label::as_byte).collect();
+    assert_eq!(output, b"c");
     Ok(())
 }
 ```
@@ -74,35 +77,74 @@ fn main() -> openfst::Result<()> {
 Read a grammar from a FAR archive and run text through it:
 
 ```rust,no_run
-use openfst::{compose, shortest_path, Far, FstView, LinearFst, SortOrder};
+use openfst::{compose, n_best, shortest_path, Far, FstView, LinearFst, NBestOptions, SortOrder};
 
 fn main() -> openfst::Result<()> {
     let far = Far::open("grammars.far")?;
     println!("entries: {:?}", far.entry_names()?);
 
-    // `SortedFst` is `Send + Sync`: load once, share across threads.
-    let grammar = far.get("TOKENIZE")?.into_sorted(SortOrder::InputLabel)?;
+    // `SortedFst` is `Send + Sync`: load once, share across threads. An
+    // entry stored as an already-sorted `const` FST is used as read.
+    let grammar = far.get_sorted("TOKENIZE", SortOrder::InputLabel)?;
     let names = grammar.output_symbols()?;
 
-    let input = LinearFst::from_bytes(b"I have 42 apples")?.to_fst();
+    let input = LinearFst::from_bytes(b"I have 42 apples")?.to_fst()?;
     let mut lattice = compose(&input, &grammar)?;
     lattice.rm_epsilon()?;
-    let best = shortest_path(&lattice)?;
-    for label in best.output_labels() {
-        match names.as_ref().and_then(|table| table.name(label)) {
-            Some(name) => print!("{name} "),
-            None => print!("{} ", label as u8 as char),
+    if let Some(best) = shortest_path(&lattice)? {
+        for label in best.output_labels() {
+            match names.as_ref().and_then(|table| table.name(label)) {
+                Some(name) => print!("{name} "),
+                None => print!("{} ", label.as_byte().map_or('?', char::from)),
+            }
         }
+        println!();
     }
-    println!();
+
+    // The eight best distinct analyses, pruned to a band around the best.
+    let options = NBestOptions::new().with_prune_threshold(openfst::Weight::new(210.0));
+    for path in n_best(&lattice, 8, &options)? {
+        println!("{}: {} labels", path.weight(), path.len());
+    }
 
     // The same archive, from bytes already in memory (an `sttable` only).
     let bytes = std::fs::read("grammars.far").expect("readable archive");
     let in_memory = Far::from_bytes(&bytes)?;
-    assert!(in_memory.contains("TOKENIZE"));
+    let tokenizer = in_memory
+        .contains("TOKENIZE")?
+        .then(|| in_memory.get("TOKENIZE"))
+        .transpose()?;
+    assert!(tokenizer.is_some());
     Ok(())
 }
 ```
+
+Labels and state ids are the newtypes `Label` and `StateId`, which only
+hold values OpenFST accepts (never negative); a transition is a `Tr`. A
+search that finds nothing returns `Ok(None)` (`shortest_path`) or an empty
+`Vec` (`shortest_paths`, `n_best`, `enumerate_paths`), never an error.
+
+## FAR support
+
+`Far::open` and `Far::from_bytes` read `sttable` archives of `standard`
+arcs, the format `farcompilestrings` and `pynini.Far` write by default.
+`stlist` and single-`fst` archives are reported by name as `Error::Open`.
+
+Both constructors parse and bounds-check the key index once, and every
+entry read is validated before OpenFST deserializes it: the FST header
+(only the `vector` and `const` types; OpenFST is never asked to load a type
+by name, so no shared object is ever `dlopen`ed), any symbol tables, and
+the serialized body, with every count and length checked against the bytes
+that remain. After the read, every state id, label and weight is checked
+to be in range. A corrupt, truncated or adversarial archive is therefore an
+`Error`, not an out-of-bounds read, an allocation of the size a header
+claims, or a process exit. The `fuzz/` directory holds a `cargo-fuzz`
+target for `Far::from_bytes`.
+
+A file-backed archive keeps its file open and reads entries under a mutex;
+a bytes-backed one reads without locking. `Far::get` returns a mutable
+`Fst`; `Far::get_sorted` returns a `SortedFst` and skips the copy when the
+entry is a `const` FST already sorted the requested way.
 
 ## Build modes
 
@@ -143,7 +185,7 @@ without copying:
 - `Fst::from_raw_vector_fst` takes a `*mut c_void` and takes ownership of
   the heap-allocated `fst::VectorFst<fst::StdArc>` behind it, which must have
   been created with `new`. The pointer must not be used afterwards; it is
-  deleted when the `Fst` drops.
+  deleted when the `Fst` drops, or at once if the FST is rejected.
 
 The safe crate hands out `c_void` pointers so that it does not need to name
 C++ types. The `openfst_sys` crate also exposes the typed opaque pointers
@@ -172,19 +214,23 @@ to be set.
   a grammar once, wrap it in `std::sync::Arc`, and compose against it from
   any number of threads.
 - `Fst` (a `VectorFst`) is `Send` but not `Sync`: one thread at a time.
-- `Far` is `Send + Sync`. Its reader cursor is behind a mutex.
+- `NBestSearch` is `Send` but not `Sync`, for the same reason.
+- `Far` is `Send + Sync`. Its index is immutable once opened; a file-backed
+  archive reads entries under a mutex.
 - Lazy OpenFST objects (`ComposeFst`, `DeterminizeFst`) and iterators never
   cross the bridge. Every operation expands its result into an owned FST
   before returning.
 
-The `concurrency` and `stress_concurrency` tests exercise these guarantees
-and run under ThreadSanitizer in CI.
+These claims are checked at compile time in `openfst/tests/properties.rs`
+(`static_assertions`, plus `compile_fail` doctests on `Fst` and
+`NBestSearch`), and the `concurrency` and `stress_concurrency` tests
+exercise them under ThreadSanitizer in CI.
 
 ## Error handling
 
-OpenFST does not throw. It logs to stderr, sets an error property on the
-FST, and by default calls `exit(1)`. The bridge turns that into Rust errors,
-with some process-wide caveats:
+OpenFST does not throw. It logs to `std::cerr`, sets an error property on
+the FST, and by default calls `exit(1)`. The bridge turns that into Rust
+errors, with some process-wide caveats:
 
 - **`FST_FLAGS_fst_error_fatal` is process-global.** The bridge clears it
   from a static initializer when the crate is linked and again in
@@ -193,21 +239,34 @@ with some process-wide caveats:
   `Error::Operation`. Any other user of OpenFST in the same process sees the
   flag cleared too, and anything that sets it back to `true` makes every
   OpenFST error fatal again.
-- **`FST_FLAGS_fst_read_mode` must stay at its default `"read"`.**
-  `Far::from_bytes` deserializes entries through `std::istream` over an
-  in-memory buffer. The `"map"` mode asks OpenFST to `mmap` the source and
-  cannot work on a stream; leave the flag alone.
+- **Diagnostics are captured, per thread.** The bridge installs a stream
+  buffer on `std::cerr` that routes what OpenFST writes during a call on
+  one thread into that thread's capture, and includes it in the
+  `Error::Operation` message (for example, the `ComposeFst: 1st argument
+  cannot match on output labels ...` text of an unsorted composition).
+  Outside a call, and on threads not inside one, `std::cerr` behaves as
+  before. Nothing is shared between threads, so concurrent failures never
+  mix their messages.
 - **`CHECK` and `LOG(FATAL)` always exit.** OpenFST's `CHECK` macros and
   `LOG(FATAL)` call `exit(1)` unconditionally, in release builds as well as
   debug builds. Defining `NDEBUG` only disables `DCHECK` and `assert`.
   Conditions OpenFST guards with `CHECK` (internal invariants, not input
   validation) terminate the process and cannot be caught from Rust. The
-  bridge validates state ids, arc indices, and mutability before calling
-  into OpenFST so that ordinary misuse is an `Error`, not an exit.
+  bridge validates state ids, labels, weights, mutability, path counts,
+  and every archive entry before calling into OpenFST so that ordinary
+  misuse and corrupt input are an `Error`, not an exit. A fatal message is
+  still written to stderr before the exit.
+- **`FST_FLAGS_fst_read_mode` is ignored.** Archive entries are always
+  deserialized through a stream, never `mmap`ed, whatever the flag says.
+- **Non-member weights are refused.** `NaN` (OpenFST's `NoWeight`) and
+  `-inf` are rejected with `Error::InvalidWeight` wherever a weight is
+  taken, including prune thresholds, so a `NaN` threshold cannot silently
+  disable pruning. A shortest-distance computation that diverges (a
+  negative cycle) is `Error::Operation`, not undefined pruning.
 
 ## Minimum supported Rust version
 
-Rust 1.80. Checked in CI.
+Rust 1.82. Checked in CI.
 
 ## License
 

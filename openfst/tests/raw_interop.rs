@@ -2,7 +2,7 @@
 //! is non-null, and taking ownership of a null `VectorFst` is an error
 //! rather than a crash.
 
-use openfst::{Arc, Error, Fst, FstView, SortOrder, Weight};
+use openfst::{Error, Fst, FstView, Label, Operation, SortOrder, Tr, Weight};
 
 fn two_state_fst() -> Fst {
     let mut fst = Fst::new();
@@ -10,8 +10,8 @@ fn two_state_fst() -> Fst {
     let end = fst.add_state();
     fst.set_start(start).unwrap();
     fst.set_final(end, Weight::ONE).unwrap();
-    fst.add_arc(start, Arc::new(1, 2, Weight::new(0.5), end))
-        .unwrap();
+    let tr = Tr::new(Label::from(1u8), Label::from(2u8), Weight::new(0.5), end);
+    fst.add_arc(start, tr).unwrap();
     fst
 }
 
@@ -57,7 +57,7 @@ fn taking_ownership_of_a_null_vector_fst_is_an_error() {
     let outcome = unsafe { Fst::from_raw_vector_fst(std::ptr::null_mut()) };
     match outcome {
         Err(Error::Operation { operation, .. }) => {
-            assert_eq!(operation, "from_raw_vector_fst");
+            assert_eq!(operation, Operation::RawInterop);
         }
         other => panic!("expected an operation error, got {other:?}"),
     }

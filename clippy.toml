@@ -1,0 +1,2 @@
+# Identifiers `clippy::doc_markdown` accepts in prose without backticks.
+doc-valid-idents = ["OpenFST", ".."]

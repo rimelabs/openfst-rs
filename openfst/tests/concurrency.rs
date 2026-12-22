@@ -7,7 +7,8 @@ use std::sync::Arc;
 use std::thread;
 
 use openfst::{
-    compose, n_best, shortest_path, Far, FstView, LinearFst, NBestConfig, SortOrder, SortedFst,
+    compose, n_best, shortest_path, Far, FstView, Label, LinearFst, NBestOptions, SortOrder,
+    SortedFst,
 };
 
 const THREADS: usize = 8;
@@ -18,18 +19,20 @@ mod common;
 fn grammar() -> SortedFst {
     Far::open(common::testdata("toy_classify.far"))
         .unwrap()
-        .get("TOKENIZE_AND_CLASSIFY")
-        .unwrap()
-        .into_sorted(SortOrder::InputLabel)
+        .get_sorted("TOKENIZE_AND_CLASSIFY", SortOrder::InputLabel)
         .unwrap()
 }
 
-fn analyze(grammar: &SortedFst, sentence: &[u8]) -> (Vec<i32>, BTreeSet<(Vec<i32>, String)>) {
-    let input = LinearFst::from_bytes(sentence).unwrap().to_fst();
+type Analysis = (Vec<Label>, BTreeSet<(Vec<Label>, String)>);
+
+fn analyze(grammar: &SortedFst, sentence: &[u8]) -> Analysis {
+    let input = LinearFst::from_bytes(sentence).unwrap().to_fst().unwrap();
     let mut lattice = compose(&input, grammar).unwrap();
     lattice.rm_epsilon().unwrap();
-    let best = shortest_path(&lattice).unwrap();
-    let paths = n_best(&lattice, &NBestConfig::new(8)).unwrap();
+    let best = shortest_path(&lattice)
+        .unwrap()
+        .expect("the toy grammar accepts every byte string");
+    let paths = n_best(&lattice, 8, &NBestOptions::new()).unwrap();
     (
         best.output_labels().collect(),
         paths

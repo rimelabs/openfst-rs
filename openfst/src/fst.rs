@@ -2,13 +2,15 @@
 //! arc-sorted, shareable [`SortedFst`] (`ConstFst`).
 
 use std::ffi::c_void;
+use std::fmt;
 use std::pin::Pin;
 
 use cxx::UniquePtr;
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Operation, Result};
 use crate::symbol_table::SymbolTable;
-use crate::{Arc, Label, StateId, Weight, EPSILON, NO_STATE_ID};
+use crate::types::{Label, StateId, Tr};
+use crate::weight::Weight;
 
 /// Which side of the arcs an [`ArcSort`](Fst::arc_sort) orders by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -29,16 +31,16 @@ pub enum ProjectType {
 }
 
 /// A snapshot of OpenFST's property bits for an FST.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Properties(u64);
 
 impl Properties {
-    const ERROR: u64 = 0x0000000000000004;
-    const ACCEPTOR: u64 = 0x0000000000010000;
-    const NO_EPSILONS: u64 = 0x0000000000800000;
-    const INPUT_LABEL_SORTED: u64 = 0x0000000010000000;
-    const OUTPUT_LABEL_SORTED: u64 = 0x0000000040000000;
-    const ACYCLIC: u64 = 0x0000000800000000;
+    const ERROR: u64 = 0x0000_0000_0000_0004;
+    const ACCEPTOR: u64 = 0x0000_0000_0001_0000;
+    const NO_EPSILONS: u64 = 0x0000_0000_0080_0000;
+    const INPUT_LABEL_SORTED: u64 = 0x0000_0000_1000_0000;
+    const OUTPUT_LABEL_SORTED: u64 = 0x0000_0000_4000_0000;
+    const ACYCLIC: u64 = 0x0000_0008_0000_0000;
     const QUERIED: u64 = Self::ERROR
         | Self::ACCEPTOR
         | Self::NO_EPSILONS
@@ -46,39 +48,75 @@ impl Properties {
         | Self::OUTPUT_LABEL_SORTED
         | Self::ACYCLIC;
 
+    const NAMES: [(u64, &'static str); 6] = [
+        (Self::ERROR, "ERROR"),
+        (Self::ACCEPTOR, "ACCEPTOR"),
+        (Self::NO_EPSILONS, "NO_EPSILONS"),
+        (Self::INPUT_LABEL_SORTED, "INPUT_LABEL_SORTED"),
+        (Self::OUTPUT_LABEL_SORTED, "OUTPUT_LABEL_SORTED"),
+        (Self::ACYCLIC, "ACYCLIC"),
+    ];
+
     /// The raw OpenFST property bits (`fst/properties.h`).
-    pub fn bits(self) -> u64 {
+    #[must_use]
+    pub const fn bits(self) -> u64 {
         self.0
     }
 
     /// An operation failed on this FST (OpenFST's `kError`).
-    pub fn has_error(self) -> bool {
+    #[must_use]
+    pub const fn has_error(self) -> bool {
         self.0 & Self::ERROR != 0
     }
 
     /// Input and output labels are equal on every arc.
-    pub fn is_acceptor(self) -> bool {
+    #[must_use]
+    pub const fn is_acceptor(self) -> bool {
         self.0 & Self::ACCEPTOR != 0
     }
 
     /// No arc has both labels epsilon.
-    pub fn has_no_epsilons(self) -> bool {
+    #[must_use]
+    pub const fn has_no_epsilons(self) -> bool {
         self.0 & Self::NO_EPSILONS != 0
     }
 
     /// Arcs of every state are sorted by input label.
-    pub fn is_input_label_sorted(self) -> bool {
+    #[must_use]
+    pub const fn is_input_label_sorted(self) -> bool {
         self.0 & Self::INPUT_LABEL_SORTED != 0
     }
 
     /// Arcs of every state are sorted by output label.
-    pub fn is_output_label_sorted(self) -> bool {
+    #[must_use]
+    pub const fn is_output_label_sorted(self) -> bool {
         self.0 & Self::OUTPUT_LABEL_SORTED != 0
     }
 
     /// The FST has no cycles.
-    pub fn is_acyclic(self) -> bool {
+    #[must_use]
+    pub const fn is_acyclic(self) -> bool {
         self.0 & Self::ACYCLIC != 0
+    }
+}
+
+impl fmt::Debug for Properties {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Properties(")?;
+        let mut first = true;
+        for (bit, name) in Self::NAMES {
+            if self.0 & bit != 0 {
+                if !first {
+                    formatter.write_str(" | ")?;
+                }
+                formatter.write_str(name)?;
+                first = false;
+            }
+        }
+        if first {
+            formatter.write_str("NONE")?;
+        }
+        formatter.write_str(")")
     }
 }
 
@@ -90,73 +128,103 @@ pub(crate) mod sealed {
 
 /// Read-only access shared by [`Fst`] and [`SortedFst`].
 ///
-/// Arc access goes through the bridge one arc at a time (a few nanoseconds
-/// per call); paths come back as owned [`Path`](crate::Path)s.
+/// The arcs of a state cross the bridge in one call ([`FstView::arcs`]);
+/// paths come back as owned [`Path`](crate::Path)s.
 pub trait FstView: sealed::Sealed {
-    /// The start state, or [`NO_STATE_ID`] for an empty FST.
-    fn start(&self) -> StateId {
-        openfst_sys::fst_start(self.handle())
+    /// The start state; `None` for an FST with no start state (an empty
+    /// FST, or one not yet given a start).
+    #[must_use]
+    fn start(&self) -> Option<StateId> {
+        StateId::from_raw(openfst_sys::fst_start(self.handle()))
     }
 
     /// Number of states.
+    #[must_use]
     fn num_states(&self) -> usize {
         // OpenFST counts are non-negative; a negative one would be a bridge
         // bug and reads as zero rather than wrapping.
         usize::try_from(openfst_sys::fst_num_states(self.handle())).unwrap_or(0)
     }
 
+    /// True when the FST has no states.
+    #[must_use]
+    fn is_empty(&self) -> bool {
+        self.num_states() == 0
+    }
+
     /// The final weight of `state` ([`Weight::ZERO`] when not final).
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidState`] when `state` does not exist.
+    /// [`Error::InvalidState`] when `state` does not exist, and
+    /// [`Error::Operation`] when the bridge fails.
     fn final_weight(&self, state: StateId) -> Result<Weight> {
-        openfst_sys::fst_final_weight(self.handle(), state)
+        check_state(self.handle(), state)?;
+        openfst_sys::fst_final_weight(self.handle(), state.raw())
             .map(Weight::new)
-            .map_err(|_| Error::InvalidState { state })
+            .map_err(|exception| Error::operation(Operation::FinalWeight, &exception))
+    }
+
+    /// True when `state` is final (its final weight is not zero).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidState`] when `state` does not exist, and
+    /// [`Error::Operation`] when the bridge fails.
+    fn is_final(&self, state: StateId) -> Result<bool> {
+        Ok(!self.final_weight(state)?.is_zero())
     }
 
     /// Number of arcs leaving `state`.
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidState`] when `state` does not exist.
+    /// [`Error::InvalidState`] when `state` does not exist, and
+    /// [`Error::Operation`] when the bridge fails.
     fn num_arcs(&self, state: StateId) -> Result<usize> {
-        openfst_sys::fst_num_arcs(self.handle(), state)
+        check_state(self.handle(), state)?;
+        openfst_sys::fst_num_arcs(self.handle(), state.raw())
             .map(|count| usize::try_from(count).unwrap_or(0))
-            .map_err(|_| Error::InvalidState { state })
+            .map_err(|exception| Error::operation(Operation::NumArcs, &exception))
     }
 
-    /// The arcs leaving `state`, in stored order.
+    /// The arcs leaving `state`, in stored order, read in one bridge call.
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidState`] when `state` does not exist.
-    fn arcs(&self, state: StateId) -> Result<Arcs<'_>> {
-        let count = self.num_arcs(state)?;
+    /// [`Error::InvalidState`] when `state` does not exist, and
+    /// [`Error::Operation`] when the bridge fails or an arc carries a
+    /// negative label or state.
+    fn arcs(&self, state: StateId) -> Result<Arcs> {
+        check_state(self.handle(), state)?;
+        let arcs = openfst_sys::fst_arcs(self.handle(), state.raw())
+            .map_err(|exception| Error::operation(Operation::Arcs, &exception))?;
+        let trs = arcs
+            .iter()
+            .map(Tr::try_from_ffi)
+            .collect::<Result<Vec<Tr>>>()
+            .map_err(|error| Error::Operation {
+                operation: Operation::Arcs,
+                message: error.to_string(),
+            })?;
         Ok(Arcs {
-            handle: self.handle(),
-            state,
-            index: 0,
-            count: i32::try_from(count).unwrap_or(i32::MAX),
+            inner: trs.into_iter(),
         })
     }
 
-    /// Total number of arcs.
+    /// Total number of arcs, summed in one bridge call.
+    #[must_use]
     fn num_arcs_total(&self) -> usize {
-        (0..StateId::try_from(self.num_states()).unwrap_or(StateId::MAX))
-            .map(|state| self.num_arcs(state).unwrap_or(0))
-            .sum()
+        openfst_sys::fst_num_arcs_total(self.handle())
+            .map_or(0, |total| usize::try_from(total).unwrap_or(usize::MAX))
     }
 
     /// Property bits, computing the ones this crate exposes if they are not
     /// already known (a traversal on first call).
+    #[must_use]
     fn properties(&self) -> Properties {
-        Properties(openfst_sys::fst_properties(
-            self.handle(),
-            Properties::QUERIED,
-            true,
-        ))
+        openfst_sys::fst_properties(self.handle(), Properties::QUERIED, true)
+            .map_or(Properties(Properties::ERROR), Properties)
     }
 
     /// OpenFST's type name (`"vector"`, `"const"`).
@@ -166,20 +234,22 @@ pub trait FstView: sealed::Sealed {
     /// [`Error::Operation`] when the bridge cannot read the type.
     fn type_name(&self) -> Result<String> {
         openfst_sys::fst_type_name(self.handle())
-            .map_err(|exception| Error::operation("FST type", exception))
+            .map_err(|exception| Error::operation(Operation::FstType, &exception))
     }
 
     /// The input symbol table, if the FST carries one.
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidUtf8`] for a name that is not valid UTF-8.
+    /// [`Error::InvalidUtf8`] for a name that is not valid UTF-8,
+    /// [`Error::InvalidLabel`] for a key outside the 32-bit label range,
+    /// and [`Error::Operation`] when the bridge fails.
     fn input_symbols(&self) -> Result<Option<SymbolTable>> {
         if !openfst_sys::fst_has_input_symbols(self.handle()) {
             return Ok(None);
         }
         let symbols = openfst_sys::fst_input_symbols(self.handle())
-            .map_err(|exception| Error::operation("input symbols", exception))?;
+            .map_err(|exception| Error::operation(Operation::InputSymbols, &exception))?;
         SymbolTable::from_symbols(symbols).map(Some)
     }
 
@@ -187,13 +257,15 @@ pub trait FstView: sealed::Sealed {
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidUtf8`] for a name that is not valid UTF-8.
+    /// [`Error::InvalidUtf8`] for a name that is not valid UTF-8,
+    /// [`Error::InvalidLabel`] for a key outside the 32-bit label range,
+    /// and [`Error::Operation`] when the bridge fails.
     fn output_symbols(&self) -> Result<Option<SymbolTable>> {
         if !openfst_sys::fst_has_output_symbols(self.handle()) {
             return Ok(None);
         }
         let symbols = openfst_sys::fst_output_symbols(self.handle())
-            .map_err(|exception| Error::operation("output symbols", exception))?;
+            .map_err(|exception| Error::operation(Operation::OutputSymbols, &exception))?;
         SymbolTable::from_symbols(symbols).map(Some)
     }
 
@@ -201,21 +273,22 @@ pub trait FstView: sealed::Sealed {
     ///
     /// # Errors
     ///
-    /// [`Error::Operation`] when the source is in OpenFST's error state,
-    /// since the copy would carry it.
+    /// [`Error::Operation`] when the copy fails or the source is in
+    /// OpenFST's error state, since the copy would carry it.
     fn to_fst(&self) -> Result<Fst> {
-        let copy = Fst::from_handle(openfst_sys::fst_copy(self.handle()));
+        let copy = openfst_sys::fst_copy(self.handle())
+            .map_err(|exception| Error::operation(Operation::FstCopy, &exception))?;
         // Read only the tracked error bit; `properties()` would compute the
         // uncomputed ones with a traversal on every copy.
-        let error_bit =
-            openfst_sys::fst_properties(sealed::Sealed::handle(&copy), Properties::ERROR, false);
+        let error_bit = openfst_sys::fst_properties(&copy, Properties::ERROR, false)
+            .map_err(|exception| Error::operation(Operation::FstCopy, &exception))?;
         if error_bit & Properties::ERROR != 0 {
             return Err(Error::Operation {
-                operation: "FST copy",
+                operation: Operation::FstCopy,
                 message: "the source FST is in the error state".to_owned(),
             });
         }
-        Ok(copy)
+        Ok(Fst::from_handle(copy))
     }
 
     /// An immutable, arc-sorted copy for sharing across threads.
@@ -237,6 +310,7 @@ pub trait FstView: sealed::Sealed {
     /// Dereferencing it is unsafe: the caller must not mutate or delete the
     /// object behind it, and must not use it after this FST is dropped or
     /// (for an [`Fst`]) after a `&mut self` method runs.
+    #[must_use]
     fn as_raw_expanded_fst(&self) -> *const c_void {
         openfst_sys::fst_as_expanded_ptr(self.handle()).cast::<c_void>()
     }
@@ -249,45 +323,77 @@ pub trait FstView: sealed::Sealed {
     ///
     /// Dereferencing it is unsafe: the caller must not mutate or delete the
     /// handle through it, and must not use it after this FST is dropped.
+    #[must_use]
     fn as_raw_handle(&self) -> *const openfst_sys::FstHandle {
         std::ptr::from_ref(self.handle())
     }
 }
 
-/// Iterator over the arcs of one state.
-pub struct Arcs<'a> {
-    handle: &'a openfst_sys::FstHandle,
-    state: StateId,
-    index: i32,
-    count: i32,
+/// `Ok` when `state` exists in the FST behind `handle`.
+fn check_state(handle: &openfst_sys::FstHandle, state: StateId) -> Result<()> {
+    let num_states = usize::try_from(openfst_sys::fst_num_states(handle)).unwrap_or(0);
+    if state.index() < num_states {
+        Ok(())
+    } else {
+        Err(Error::InvalidState { state })
+    }
 }
 
-impl Iterator for Arcs<'_> {
-    type Item = Arc;
+/// Iterator over the arcs of one state, read from the FST in one call when
+/// it was created; it borrows nothing.
+#[derive(Clone, Debug)]
+pub struct Arcs {
+    inner: std::vec::IntoIter<Tr>,
+}
 
-    fn next(&mut self) -> Option<Arc> {
-        if self.index >= self.count {
-            return None;
-        }
-        let arc = openfst_sys::fst_arc(self.handle, self.state, self.index)
-            .expect("arc index below the count read from the same FST");
-        self.index += 1;
-        Some(Arc::from_ffi(&arc))
+impl Iterator for Arcs {
+    type Item = Tr;
+
+    fn next(&mut self) -> Option<Tr> {
+        self.inner.next()
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let remaining = usize::try_from(self.count - self.index).unwrap_or(0);
-        (remaining, Some(remaining))
+        self.inner.size_hint()
+    }
+
+    fn nth(&mut self, n: usize) -> Option<Tr> {
+        self.inner.nth(n)
+    }
+
+    fn count(self) -> usize {
+        self.inner.count()
+    }
+
+    fn last(self) -> Option<Tr> {
+        self.inner.last()
     }
 }
 
-impl ExactSizeIterator for Arcs<'_> {}
+impl ExactSizeIterator for Arcs {}
+
+impl DoubleEndedIterator for Arcs {
+    fn next_back(&mut self) -> Option<Tr> {
+        self.inner.next_back()
+    }
+
+    fn nth_back(&mut self, n: usize) -> Option<Tr> {
+        self.inner.nth_back(n)
+    }
+}
+
+impl std::iter::FusedIterator for Arcs {}
 
 /// An owned, mutable `VectorFst<StdArc>`.
 ///
 /// `Send` but not `Sync`: OpenFST's mutable FSTs are only
 /// "thread-compatible", so one thread at a time may touch one. Convert to a
 /// [`SortedFst`] to share a grammar across threads.
+///
+/// ```compile_fail
+/// fn assert_sync<T: Sync>() {}
+/// assert_sync::<openfst::Fst>();
+/// ```
 pub struct Fst {
     inner: UniquePtr<openfst_sys::FstHandle>,
 }
@@ -315,22 +421,50 @@ impl Fst {
     }
 
     /// An empty FST with no states.
+    ///
+    /// # Panics
+    ///
+    /// When the C++ side cannot allocate the FST; [`Fst::try_new`] reports
+    /// that as an error instead.
+    #[must_use]
     pub fn new() -> Fst {
-        Fst::from_handle(openfst_sys::fst_new())
+        Fst::try_new().expect("VectorFst allocation failed")
+    }
+
+    /// An empty FST with no states.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Operation`] when the C++ side cannot allocate the FST.
+    pub fn try_new() -> Result<Fst> {
+        crate::initialize();
+        openfst_sys::fst_new()
+            .map(Fst::from_handle)
+            .map_err(|exception| Error::operation(Operation::FstNew, &exception))
     }
 
     /// Adds a state and returns its id.
+    ///
+    /// # Panics
+    ///
+    /// When the FST already has `i32::MAX` states, the most OpenFST can
+    /// address.
     pub fn add_state(&mut self) -> StateId {
-        openfst_sys::fst_add_state(self.pin()).expect("VectorFst::AddState cannot fail")
+        let raw = openfst_sys::fst_add_state(self.pin())
+            .unwrap_or_else(|exception| panic!("{}", exception.what()));
+        StateId::from_raw(raw).expect("VectorFst::AddState returns a non-negative id")
     }
 
     /// Sets the start state.
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidState`] when `state` does not exist.
+    /// [`Error::InvalidState`] when `state` does not exist, and
+    /// [`Error::Operation`] when the bridge fails.
     pub fn set_start(&mut self, state: StateId) -> Result<()> {
-        openfst_sys::fst_set_start(self.pin(), state).map_err(|_| Error::InvalidState { state })
+        check_state(&self.inner, state)?;
+        openfst_sys::fst_set_start(self.pin(), state.raw())
+            .map_err(|exception| Error::operation(Operation::SetStart, &exception))
     }
 
     /// Sets the final weight of `state` ([`Weight::ZERO`] makes it
@@ -338,29 +472,33 @@ impl Fst {
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidState`] when `state` does not exist.
+    /// [`Error::InvalidState`] when `state` does not exist,
+    /// [`Error::InvalidWeight`] when `weight` is not a semiring member, and
+    /// [`Error::Operation`] when the bridge fails.
     pub fn set_final(&mut self, state: StateId, weight: Weight) -> Result<()> {
-        openfst_sys::fst_set_final(self.pin(), state, weight.value())
-            .map_err(|_| Error::InvalidState { state })
+        check_state(&self.inner, state)?;
+        if !weight.is_member() {
+            return Err(Error::InvalidWeight);
+        }
+        openfst_sys::fst_set_final(self.pin(), state.raw(), weight.value())
+            .map_err(|exception| Error::operation(Operation::SetFinal, &exception))
     }
 
-    /// Adds an arc leaving `state`.
+    /// Adds a transition leaving `state`.
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidState`] when `state` or the arc's `nextstate` does
-    /// not exist.
-    pub fn add_arc(&mut self, state: StateId, arc: Arc) -> Result<()> {
-        // Both states are validated here so the error names the right one;
-        // the bridge repeats the check but its message is not parsed.
-        let states = StateId::try_from(self.num_states()).unwrap_or(StateId::MAX);
-        for candidate in [state, arc.nextstate] {
-            if !(0..states).contains(&candidate) {
-                return Err(Error::InvalidState { state: candidate });
-            }
+    /// [`Error::InvalidState`] when `state` or `tr.nextstate` does not
+    /// exist, [`Error::InvalidWeight`] when `tr.weight` is not a semiring
+    /// member, and [`Error::Operation`] when the bridge fails.
+    pub fn add_arc(&mut self, state: StateId, tr: Tr) -> Result<()> {
+        check_state(&self.inner, state)?;
+        check_state(&self.inner, tr.nextstate)?;
+        if !tr.weight.is_member() {
+            return Err(Error::InvalidWeight);
         }
-        openfst_sys::fst_add_arc(self.pin(), state, arc.to_ffi())
-            .map_err(|exception| Error::operation("add arc", exception))
+        openfst_sys::fst_add_arc(self.pin(), state.raw(), tr.to_ffi())
+            .map_err(|exception| Error::operation(Operation::AddArc, &exception))
     }
 
     /// Sorts the arcs of every state by input or output label.
@@ -370,7 +508,7 @@ impl Fst {
     /// [`Error::Operation`] when OpenFST leaves the FST in the error state.
     pub fn arc_sort(&mut self, order: SortOrder) -> Result<()> {
         openfst_sys::fst_arc_sort(self.pin(), order == SortOrder::InputLabel)
-            .map_err(|exception| Error::operation("arc sort", exception))
+            .map_err(|exception| Error::operation(Operation::ArcSort, &exception))
     }
 
     /// Removes epsilon transitions (arcs with both labels epsilon).
@@ -380,7 +518,7 @@ impl Fst {
     /// [`Error::Operation`] when OpenFST leaves the FST in the error state.
     pub fn rm_epsilon(&mut self) -> Result<()> {
         openfst_sys::fst_rm_epsilon(self.pin())
-            .map_err(|exception| Error::operation("epsilon removal", exception))
+            .map_err(|exception| Error::operation(Operation::RmEpsilon, &exception))
     }
 
     /// Removes every state and arc not on a path whose weight is within
@@ -388,10 +526,15 @@ impl Fst {
     ///
     /// # Errors
     ///
-    /// [`Error::Operation`] when OpenFST leaves the FST in the error state.
+    /// [`Error::InvalidWeight`] when `threshold` is not a semiring member,
+    /// and [`Error::Operation`] when the shortest distances do not converge
+    /// (a negative cycle) or OpenFST leaves the FST in the error state.
     pub fn prune(&mut self, threshold: Weight) -> Result<()> {
+        if !threshold.is_member() {
+            return Err(Error::InvalidWeight);
+        }
         openfst_sys::fst_prune(self.pin(), threshold.value())
-            .map_err(|exception| Error::operation("prune", exception))
+            .map_err(|exception| Error::operation(Operation::Prune, &exception))
     }
 
     /// Turns the transducer into an acceptor over one label side.
@@ -401,7 +544,7 @@ impl Fst {
     /// [`Error::Operation`] when OpenFST leaves the FST in the error state.
     pub fn project(&mut self, side: ProjectType) -> Result<()> {
         openfst_sys::fst_project(self.pin(), side == ProjectType::Output)
-            .map_err(|exception| Error::operation("project", exception))
+            .map_err(|exception| Error::operation(Operation::Project, &exception))
     }
 
     /// Removes states that are not on any successful path.
@@ -411,7 +554,7 @@ impl Fst {
     /// [`Error::Operation`] when OpenFST leaves the FST in the error state.
     pub fn connect(&mut self) -> Result<()> {
         openfst_sys::fst_connect(self.pin())
-            .map_err(|exception| Error::operation("connect", exception))
+            .map_err(|exception| Error::operation(Operation::Connect, &exception))
     }
 
     /// Arc-sorts by `order` and freezes into an immutable, shareable
@@ -424,8 +567,8 @@ impl Fst {
     pub fn into_sorted(mut self, order: SortOrder) -> Result<SortedFst> {
         self.arc_sort(order)?;
         let inner = openfst_sys::fst_to_const(&self.inner)
-            .map_err(|exception| Error::operation("ConstFst conversion", exception))?;
-        Ok(SortedFst { inner, order })
+            .map_err(|exception| Error::operation(Operation::FstToConst, &exception))?;
+        Ok(SortedFst::from_handle(inner, order))
     }
 
     /// The underlying `fst::VectorFst<fst::StdArc>` as a mutable raw
@@ -441,6 +584,7 @@ impl Fst {
     /// through it are visible to every later method call; leaving the FST
     /// in OpenFST's error state makes the next checked operation report an
     /// [`Error::Operation`].
+    #[must_use]
     pub fn as_raw_vector_fst_mut(&mut self) -> *mut c_void {
         openfst_sys::fst_as_vector_mut_ptr(self.pin()).cast::<c_void>()
     }
@@ -454,6 +598,7 @@ impl Fst {
     /// Dereferencing it is unsafe: the caller must not delete the handle
     /// through it, must not use it after this FST is dropped, and must not
     /// use it concurrently with any other access to this FST.
+    #[must_use]
     pub fn as_raw_handle_mut(&mut self) -> *mut openfst_sys::FstHandle {
         // SAFETY: the handle is never moved out of its `UniquePtr`; only its
         // address is taken.
@@ -480,7 +625,7 @@ impl Fst {
         // which is the bridge function's contract.
         let vector = ptr.cast::<openfst_sys::StdVectorFst>();
         let handle = unsafe { openfst_sys::fst_from_raw_vector(vector) }
-            .map_err(|exception| Error::operation("from_raw_vector_fst", exception))?;
+            .map_err(|exception| Error::operation(Operation::RawInterop, &exception))?;
         Ok(Fst::from_handle(handle))
     }
 }
@@ -494,19 +639,25 @@ impl Default for Fst {
 impl Clone for Fst {
     /// A plain copy; an FST in the error state clones into one, and the
     /// next checked operation reports it.
+    ///
+    /// # Panics
+    ///
+    /// When the C++ side cannot allocate the copy.
     fn clone(&self) -> Fst {
-        Fst::from_handle(openfst_sys::fst_copy(&self.inner))
+        let copy = openfst_sys::fst_copy(&self.inner)
+            .unwrap_or_else(|exception| panic!("{}", exception.what()));
+        Fst::from_handle(copy)
     }
 }
 
-impl std::fmt::Debug for Fst {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for Fst {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Fst")
             .field("type", &self.type_name().ok())
             .field("num_states", &self.num_states())
             .field("start", &self.start())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -539,19 +690,28 @@ impl sealed::Sealed for SortedFst {
 impl FstView for SortedFst {}
 
 impl SortedFst {
+    pub(crate) fn from_handle(
+        inner: UniquePtr<openfst_sys::FstHandle>,
+        order: SortOrder,
+    ) -> SortedFst {
+        crate::initialize();
+        SortedFst { inner, order }
+    }
+
     /// The order the arcs were sorted in.
-    pub fn sort_order(&self) -> SortOrder {
+    #[must_use]
+    pub const fn sort_order(&self) -> SortOrder {
         self.order
     }
 }
 
-impl std::fmt::Debug for SortedFst {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for SortedFst {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("SortedFst")
             .field("order", &self.order)
             .field("num_states", &self.num_states())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -577,6 +737,7 @@ pub struct LinearFst {
 
 impl LinearFst {
     /// An empty input (one final start state).
+    #[must_use]
     pub fn new() -> LinearFst {
         LinearFst::default()
     }
@@ -592,11 +753,11 @@ impl LinearFst {
         Ok(linear)
     }
 
-    /// The given labels, each of which must be positive.
+    /// The given labels, none of which may be epsilon.
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidLabel`] for a label that is not positive.
+    /// [`Error::InvalidLabel`] for an epsilon label.
     pub fn from_labels(labels: &[Label]) -> Result<LinearFst> {
         let mut linear = LinearFst::new();
         for &label in labels {
@@ -609,8 +770,7 @@ impl LinearFst {
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidLabel`] for a zero byte or a label that is not
-    /// positive.
+    /// [`Error::InvalidLabel`] for a zero byte or an epsilon label.
     pub fn from_bytes_and_labels<'a>(
         pieces: impl IntoIterator<Item = Piece<'a>>,
     ) -> Result<LinearFst> {
@@ -632,77 +792,48 @@ impl LinearFst {
     /// [`Error::InvalidLabel`] for a zero byte.
     pub fn push_bytes(&mut self, bytes: &[u8]) -> Result<&mut LinearFst> {
         if bytes.contains(&0) {
-            return Err(Error::invalid_label(EPSILON));
+            return Err(Error::InvalidLabel { label: 0 });
         }
         self.labels.extend(bytes.iter().copied().map(Label::from));
         Ok(self)
     }
 
-    /// Appends one label, which must be positive.
+    /// Appends one label, which must not be epsilon.
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidLabel`] for a label that is not positive.
+    /// [`Error::InvalidLabel`] for an epsilon label.
     pub fn push_label(&mut self, label: Label) -> Result<&mut LinearFst> {
-        if label <= EPSILON {
-            return Err(Error::invalid_label(label));
+        if label.is_epsilon() {
+            return Err(Error::InvalidLabel { label: 0 });
         }
         self.labels.push(label);
         Ok(self)
     }
 
     /// The labels in order.
+    #[must_use]
     pub fn labels(&self) -> &[Label] {
         &self.labels
     }
 
     /// Builds the acceptor: `labels.len() + 1` states in a chain.
-    pub fn to_fst(&self) -> Fst {
-        Fst::from_handle(openfst_sys::fst_linear(&self.labels))
-    }
-}
-
-impl Arc {
-    pub(crate) fn from_ffi(arc: &openfst_sys::Arc) -> Arc {
-        Arc {
-            ilabel: arc.ilabel,
-            olabel: arc.olabel,
-            weight: Weight::new(arc.weight),
-            nextstate: arc.nextstate,
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Operation`] when there are too many labels for 32-bit
+    /// state ids or the bridge fails.
+    pub fn to_fst(&self) -> Result<Fst> {
+        if i32::try_from(self.labels.len()).map_or(true, |count| count == i32::MAX) {
+            return Err(Error::Operation {
+                operation: Operation::FstLinear,
+                message: "too many labels for 32-bit state ids".to_owned(),
+            });
         }
-    }
-
-    pub(crate) fn to_ffi(self) -> openfst_sys::Arc {
-        openfst_sys::Arc {
-            ilabel: self.ilabel,
-            olabel: self.olabel,
-            weight: self.weight.value(),
-            nextstate: self.nextstate,
-        }
-    }
-
-    /// An arc with the given labels and weight.
-    pub fn new(ilabel: Label, olabel: Label, weight: Weight, nextstate: StateId) -> Arc {
-        Arc {
-            ilabel,
-            olabel,
-            weight,
-            nextstate,
-        }
-    }
-
-    /// True when the arc consumes no input (`ilabel == 0`).
-    pub fn is_input_epsilon(self) -> bool {
-        self.ilabel == EPSILON
-    }
-
-    /// True when the arc emits nothing (`olabel == 0`).
-    pub fn is_output_epsilon(self) -> bool {
-        self.olabel == EPSILON
-    }
-
-    /// True when the arc leads nowhere (`nextstate == NO_STATE_ID`).
-    pub fn is_dangling(self) -> bool {
-        self.nextstate == NO_STATE_ID
+        let raw: Vec<i32> = self.labels.iter().map(|label| label.raw()).collect();
+        crate::initialize();
+        openfst_sys::fst_linear(&raw)
+            .map(Fst::from_handle)
+            .map_err(|exception| Error::operation(Operation::FstLinear, &exception))
     }
 }

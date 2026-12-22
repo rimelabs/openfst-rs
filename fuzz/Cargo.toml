@@ -1,0 +1,22 @@
+[package]
+name = "openfst-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+rust-version = "1.82"
+license = "Apache-2.0"
+description = "cargo-fuzz targets for the openfst crate (not published)"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+openfst = { path = "../openfst" }
+
+[[bin]]
+name = "far_from_bytes"
+path = "fuzz_targets/far_from_bytes.rs"
+test = false
+doc = false
+bench = false

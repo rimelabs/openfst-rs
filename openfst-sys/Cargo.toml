@@ -2,7 +2,7 @@
 name = "openfst-sys"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.82"
 links = "openfst"
 license = "Apache-2.0"
 description = "Low-level cxx FFI bindings and vendored OpenFST 1.8.4 build for openfst"

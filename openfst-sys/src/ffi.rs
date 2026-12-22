@@ -50,8 +50,8 @@ pub mod bridge {
     unsafe extern "C++" {
         include!("bridge/bridge.h");
 
-        /// An open FAR (`fst::FarReader<StdArc>` behind a mutex, or an
-        /// in-memory `sttable`).
+        /// An open `sttable` FAR: a file (read under a mutex) or an
+        /// in-memory copy of the archive (read without locking).
         type FarReader;
         /// An owned `VectorFst<StdArc>` or `ConstFst<StdArc>`.
         type FstHandle;
@@ -63,29 +63,52 @@ pub mod bridge {
         /// `fst::VectorFst<fst::StdArc>`, only ever handled by pointer.
         type StdVectorFst;
 
+        /// Clears `FST_FLAGS_fst_error_fatal` and installs the per-thread
+        /// `std::cerr` capture; idempotent.
         fn initialize();
 
+        /// Opens and indexes an `sttable` FAR file; an error for an empty
+        /// path, an unreadable or unseekable file, any other archive
+        /// format, or a corrupt index.
         fn far_open(path: &[u8]) -> Result<UniquePtr<FarReader>>;
-        /// An in-memory sttable; the bytes are copied into the holder.
+        /// An in-memory `sttable`; the bytes are copied into the holder and
+        /// indexed with the same checks as `far_open`.
         fn far_open_bytes(bytes: &[u8]) -> Result<UniquePtr<FarReader>>;
-        fn far_type_name(reader: &FarReader) -> Result<String>;
+        /// The archive format: 0 `sttable`, 1 `stlist`, 2 `fst`.
+        fn far_type(reader: &FarReader) -> u8;
+        /// The arc type of the first entry (`"standard"` for an empty
+        /// archive).
         fn far_arc_type(reader: &FarReader) -> Result<String>;
         fn far_entry_names(reader: &FarReader) -> Result<Vec<Bytes>>;
-        fn far_contains(reader: &FarReader, key: &str) -> bool;
-        /// Null when the entry does not exist; an error when it cannot be read.
+        fn far_contains(reader: &FarReader, key: &str) -> Result<bool>;
+        /// Null when the entry does not exist; an error when it cannot be
+        /// read or fails validation. Always a `VectorFst`.
         fn far_get(reader: &FarReader, key: &str) -> Result<UniquePtr<FstHandle>>;
+        /// Like `far_get`, but a `ConstFst` arc-sorted by input (`by_input`)
+        /// or output label; an entry stored as a `ConstFst` already sorted
+        /// that way is returned without a copy.
+        fn far_get_sorted(
+            reader: &FarReader,
+            key: &str,
+            by_input: bool,
+        ) -> Result<UniquePtr<FstHandle>>;
 
-        fn fst_new() -> UniquePtr<FstHandle>;
-        fn fst_linear(labels: &[i32]) -> UniquePtr<FstHandle>;
-        fn fst_copy(fst: &FstHandle) -> UniquePtr<FstHandle>;
+        fn fst_new() -> Result<UniquePtr<FstHandle>>;
+        /// A chain acceptor of `labels`, each of which must be positive.
+        fn fst_linear(labels: &[i32]) -> Result<UniquePtr<FstHandle>>;
+        /// A `VectorFst` copy; carries the source's error bit.
+        fn fst_copy(fst: &FstHandle) -> Result<UniquePtr<FstHandle>>;
         fn fst_to_const(fst: &FstHandle) -> Result<UniquePtr<FstHandle>>;
         fn fst_type_name(fst: &FstHandle) -> Result<String>;
         fn fst_start(fst: &FstHandle) -> i32;
         fn fst_num_states(fst: &FstHandle) -> i32;
         fn fst_final_weight(fst: &FstHandle, state: i32) -> Result<f32>;
         fn fst_num_arcs(fst: &FstHandle, state: i32) -> Result<i32>;
-        fn fst_arc(fst: &FstHandle, state: i32, index: i32) -> Result<Arc>;
-        fn fst_properties(fst: &FstHandle, mask: u64, test: bool) -> u64;
+        /// Every arc leaving `state`, in stored order.
+        fn fst_arcs(fst: &FstHandle, state: i32) -> Result<Vec<Arc>>;
+        /// The arc count summed over every state.
+        fn fst_num_arcs_total(fst: &FstHandle) -> Result<u64>;
+        fn fst_properties(fst: &FstHandle, mask: u64, test: bool) -> Result<u64>;
         fn fst_has_input_symbols(fst: &FstHandle) -> bool;
         fn fst_has_output_symbols(fst: &FstHandle) -> bool;
         fn fst_input_symbols(fst: &FstHandle) -> Result<Vec<Symbol>>;
@@ -112,6 +135,8 @@ pub mod bridge {
         ) -> Result<UniquePtr<NBestSearch>>;
         fn n_best_paths(search: &NBestSearch, n: i32) -> Result<NBestOutcome>;
         fn n_best_one_best(search: &NBestSearch) -> Result<PathSet>;
+        fn n_best_state_cap_exceeded(search: &NBestSearch) -> bool;
+        fn n_best_determinized_states(search: &NBestSearch) -> i32;
 
         /// The handle's FST as an `ExpandedFst` pointer, valid while the
         /// handle lives and is not mutated.

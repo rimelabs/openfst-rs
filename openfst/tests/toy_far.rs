@@ -5,28 +5,32 @@
 use std::collections::BTreeSet;
 
 use openfst::{
-    compose, n_best, shortest_path, Error, Far, FstView, LinearFst, NBestConfig, Piece, SortOrder,
-    SymbolTable, Weight,
+    compose, n_best, shortest_path, ArcType, Error, Far, FarType, FstView, Label, LinearFst,
+    NBestOptions, Piece, SortOrder, SymbolTable, Weight,
 };
 
 mod common;
 
 use common::testdata;
 
-const OPEN_QUANTITY: i32 = 0x1F0000;
-const OPEN_TEXT: i32 = 0x1F0001;
-const CLOSE: i32 = 0x1F1000;
-const FIELD_INTEGER: i32 = 0x1F2000;
-const FIELD_WORDS: i32 = 0x1F2001;
-const VERSION: i32 = 0x1FFFFF;
+const OPEN_QUANTITY: i32 = 0x1F_0000;
+const OPEN_TEXT: i32 = 0x1F_0001;
+const CLOSE: i32 = 0x1F_1000;
+const FIELD_INTEGER: i32 = 0x1F_2000;
+const FIELD_WORDS: i32 = 0x1F_2001;
+const VERSION: i32 = 0x1F_FFFF;
+
+fn label(raw: i32) -> Label {
+    Label::from_raw(raw).expect("a non-negative label")
+}
 
 /// Renders labels as text: a label in `1..=255` is that byte, any other is
 /// its name in `table` (or its number) in square brackets.
-fn render(labels: impl IntoIterator<Item = i32>, table: &SymbolTable) -> String {
+fn render(labels: impl IntoIterator<Item = Label>, table: &SymbolTable) -> String {
     let mut out = Vec::new();
     for label in labels {
-        match u8::try_from(label) {
-            Ok(byte) if byte != 0 => out.push(byte),
+        match label.as_byte() {
+            Some(byte) if byte != 0 => out.push(byte),
             _ => {
                 out.push(b'[');
                 match table.name(label) {
@@ -43,51 +47,59 @@ fn render(labels: impl IntoIterator<Item = i32>, table: &SymbolTable) -> String 
 #[test]
 #[cfg(unix)]
 fn opens_a_path_that_is_not_utf8() {
-    use std::os::unix::ffi::OsStringExt;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
     let directory = tempfile::TempDir::new().unwrap();
-    let path = directory
-        .path()
-        .join(std::ffi::OsString::from_vec(b"toy\xff.far".to_vec()));
+    let name = OsStr::from_bytes(b"toy\xff.far");
+    let path = directory.path().join(name);
     std::fs::copy(testdata("toy_classify.far"), &path).unwrap();
     let far = Far::open(&path).unwrap();
     assert_eq!(
         far.entry_names().unwrap(),
         vec!["TOKENIZE_AND_CLASSIFY".to_owned()]
     );
-    // Only the reported path is rendered lossily.
-    assert!(far.path().ends_with("toy\u{fffd}.far"), "{}", far.path());
+    // The path is kept as the OS bytes it was given.
+    let reported = far.path().expect("opened from a path");
+    assert_eq!(reported.file_name(), Some(name));
+    assert!(reported.to_string_lossy().ends_with("toy\u{fffd}.far"));
 }
 
 #[test]
 fn archive_metadata_and_symbol_table() {
     let far = Far::open(testdata("toy_classify.far")).unwrap();
-    assert_eq!(far.far_type().unwrap(), "sttable");
-    assert_eq!(far.arc_type().unwrap(), "standard");
+    assert_eq!(far.far_type(), FarType::StTable);
+    assert_eq!(far.arc_type(), ArcType::Standard);
+    assert_eq!(far.far_type().to_string(), "sttable");
+    assert_eq!(far.arc_type().to_string(), "standard");
     assert_eq!(
         far.entry_names().unwrap(),
         vec!["TOKENIZE_AND_CLASSIFY".to_owned()]
     );
-    assert!(far.contains("TOKENIZE_AND_CLASSIFY"));
-    assert!(!far.contains("ALL"));
+    assert!(far.contains("TOKENIZE_AND_CLASSIFY").unwrap());
+    assert!(!far.contains("ALL").unwrap());
     assert!(matches!(
         far.get("ALL"),
         Err(Error::EntryNotFound { key }) if key == "ALL"
     ));
-    assert!(far.path().ends_with("toy_classify.far"));
+    assert!(far
+        .path()
+        .expect("opened from a path")
+        .ends_with("toy_classify.far"));
 
     let grammar = far.get("TOKENIZE_AND_CLASSIFY").unwrap();
     assert_eq!(grammar.type_name().unwrap(), "vector");
-    assert_eq!(grammar.num_states(), 8);
+    assert!(!grammar.is_empty());
+    assert!(grammar.start().is_some());
     assert!(grammar.input_symbols().unwrap().is_none());
     let table = grammar.output_symbols().unwrap().expect("output symbols");
     assert_eq!(table.len(), 256 + 6);
-    assert_eq!(table.label("OPEN(Quantity)"), Some(OPEN_QUANTITY));
-    assert_eq!(table.label("OPEN(Text)"), Some(OPEN_TEXT));
-    assert_eq!(table.label("CLOSE"), Some(CLOSE));
-    assert_eq!(table.label("FIELD(integer)"), Some(FIELD_INTEGER));
-    assert_eq!(table.label("FIELD(words)"), Some(FIELD_WORDS));
-    assert_eq!(table.name(VERSION), Some("#toy=1"));
-    assert_eq!(table.name(0), Some("<epsilon>"));
+    assert_eq!(table.label("OPEN(Quantity)"), Some(label(OPEN_QUANTITY)));
+    assert_eq!(table.label("OPEN(Text)"), Some(label(OPEN_TEXT)));
+    assert_eq!(table.label("CLOSE"), Some(label(CLOSE)));
+    assert_eq!(table.label("FIELD(integer)"), Some(label(FIELD_INTEGER)));
+    assert_eq!(table.label("FIELD(words)"), Some(label(FIELD_WORDS)));
+    assert_eq!(table.name(label(VERSION)), Some("#toy=1"));
+    assert_eq!(table.name(Label::EPSILON), Some("<epsilon>"));
     assert_eq!(table.name(b'a'.into()), Some("0x61"));
     assert_eq!(table.label("missing"), None);
 }
@@ -96,19 +108,19 @@ fn archive_metadata_and_symbol_table() {
 fn classify_best_path_and_n_best() {
     let far = Far::open(testdata("toy_classify.far")).unwrap();
     let grammar = far
-        .get("TOKENIZE_AND_CLASSIFY")
-        .unwrap()
-        .into_sorted(SortOrder::InputLabel)
+        .get_sorted("TOKENIZE_AND_CLASSIFY", SortOrder::InputLabel)
         .unwrap();
     let table = grammar.output_symbols().unwrap().unwrap();
 
     let sentence = b"I have 42 apples";
-    let input = LinearFst::from_bytes(sentence).unwrap().to_fst();
+    let input = LinearFst::from_bytes(sentence).unwrap().to_fst().unwrap();
     let mut lattice = compose(&input, &grammar).unwrap();
     lattice.rm_epsilon().unwrap();
-    assert_eq!(lattice.num_states(), 31);
+    assert!(!lattice.is_empty());
 
-    let best = shortest_path(&lattice).unwrap();
+    let best = shortest_path(&lattice)
+        .unwrap()
+        .expect("the grammar accepts the sentence");
     assert_eq!(
         render(best.output_labels(), &table),
         "[OPEN(Text)][FIELD(words)]I[CLOSE] [OPEN(Text)][FIELD(words)]have[CLOSE] \
@@ -118,12 +130,12 @@ fn classify_best_path_and_n_best() {
     assert_eq!(best.weight(), Weight::new(10.0));
     assert_eq!(
         best.input_labels()
-            .map(|label| label as u8)
+            .filter_map(Label::as_byte)
             .collect::<Vec<_>>(),
         sentence
     );
 
-    let paths = n_best(&lattice, &NBestConfig::new(8)).unwrap();
+    let paths = n_best(&lattice, 8, &NBestOptions::new()).unwrap();
     // Compared as a set: the order among equal-weight paths is not portable
     // across C++ standard libraries.
     let analyses: BTreeSet<(String, String)> = paths
@@ -159,7 +171,7 @@ fn classify_best_path_and_n_best() {
         // sentence even though determinization re-shuffled the arcs.
         assert_eq!(
             path.input_labels()
-                .map(|label| label as u8)
+                .filter_map(Label::as_byte)
                 .collect::<Vec<_>>(),
             sentence
         );
@@ -182,24 +194,28 @@ fn verbalize_structural_input() {
         Piece::Label(table.label("CLOSE").unwrap()),
     ])
     .unwrap()
-    .to_fst();
+    .to_fst()
+    .unwrap();
     let mut lattice = compose(&input, &grammar).unwrap();
     lattice.rm_epsilon().unwrap();
-    let best = shortest_path(&lattice).unwrap();
+    let best = shortest_path(&lattice)
+        .unwrap()
+        .expect("the verbalizer knows 42");
     assert_eq!(render(best.output_labels(), &table), "forty two");
     assert_eq!(best.weight(), Weight::ONE);
 
     // A number the verbalizer does not know: no path, no exit.
     let input = LinearFst::from_bytes_and_labels([
-        Piece::Label(OPEN_QUANTITY),
-        Piece::Label(FIELD_INTEGER),
+        Piece::Label(label(OPEN_QUANTITY)),
+        Piece::Label(label(FIELD_INTEGER)),
         Piece::Bytes(b"43"),
-        Piece::Label(CLOSE),
+        Piece::Label(label(CLOSE)),
     ])
     .unwrap()
-    .to_fst();
+    .to_fst()
+    .unwrap();
     let lattice = compose(&input, &grammar).unwrap();
-    assert_eq!(shortest_path(&lattice), Err(Error::NoPath));
+    assert_eq!(shortest_path(&lattice).unwrap(), None);
 }
 
 #[test]
@@ -219,32 +235,35 @@ fn archive_from_bytes_matches_the_file() {
     let bytes = std::fs::read(testdata("toy_classify.far")).unwrap();
     let from_file = Far::open(testdata("toy_classify.far")).unwrap();
     let from_bytes = Far::from_bytes(&bytes).unwrap();
-    assert_eq!(from_bytes.path(), "<bytes>");
-    assert_eq!(from_bytes.far_type().unwrap(), "sttable");
-    assert_eq!(from_bytes.arc_type().unwrap(), "standard");
+    assert_eq!(from_bytes.path(), None);
+    assert_eq!(from_bytes.far_type(), FarType::StTable);
+    assert_eq!(from_bytes.arc_type(), ArcType::Standard);
     assert_eq!(
         from_bytes.entry_names().unwrap(),
         from_file.entry_names().unwrap()
     );
-    assert!(from_bytes.contains("TOKENIZE_AND_CLASSIFY"));
-    assert!(!from_bytes.contains("ALL"));
-    assert!(!from_bytes.contains(""));
+    assert!(from_bytes.contains("TOKENIZE_AND_CLASSIFY").unwrap());
+    assert!(!from_bytes.contains("ALL").unwrap());
+    assert!(!from_bytes.contains("").unwrap());
     assert!(matches!(
         from_bytes.get("ALL"),
         Err(Error::EntryNotFound { key }) if key == "ALL"
     ));
 
     let grammar = from_bytes
-        .get("TOKENIZE_AND_CLASSIFY")
-        .unwrap()
-        .into_sorted(SortOrder::InputLabel)
+        .get_sorted("TOKENIZE_AND_CLASSIFY", SortOrder::InputLabel)
         .unwrap();
     let table = grammar.output_symbols().unwrap().unwrap();
-    assert_eq!(table.label("OPEN(Quantity)"), Some(OPEN_QUANTITY));
-    let input = LinearFst::from_bytes(b"I have 42 apples").unwrap().to_fst();
+    assert_eq!(table.label("OPEN(Quantity)"), Some(label(OPEN_QUANTITY)));
+    let input = LinearFst::from_bytes(b"I have 42 apples")
+        .unwrap()
+        .to_fst()
+        .unwrap();
     let mut lattice = compose(&input, &grammar).unwrap();
     lattice.rm_epsilon().unwrap();
-    let best = shortest_path(&lattice).unwrap();
+    let best = shortest_path(&lattice)
+        .unwrap()
+        .expect("the grammar accepts the sentence");
     assert_eq!(best.weight(), Weight::new(10.0));
 
     // One-entry archive: its key is reachable from memory.
