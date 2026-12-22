@@ -200,9 +200,13 @@ void validate_fst(const StdExpandedFst &fst, const char *operation,
       fail(std::string(operation) + ": state " + std::to_string(s) +
            " has a non-member final weight");
     }
+    size_t ieps = 0;
+    size_t oeps = 0;
     for (fst::ArcIterator<StdExpandedFst> arcs(fst, s); !arcs.Done();
          arcs.Next()) {
       const StdArc &arc = arcs.Value();
+      if (arc.ilabel == 0) ++ieps;
+      if (arc.olabel == 0) ++oeps;
       if (arc.nextstate < 0 || arc.nextstate >= num_states) {
         fail(std::string(operation) + ": arc from state " + std::to_string(s) +
              " leads to state " + std::to_string(arc.nextstate) +
@@ -216,6 +220,18 @@ void validate_fst(const StdExpandedFst &fst, const char *operation,
         fail(std::string(operation) + ": arc from state " + std::to_string(s) +
              " has a non-member weight");
       }
+    }
+    // A `ConstFst` stores its epsilon counts beside the arcs; a corrupt
+    // archive can make them disagree with the labels. Algorithms that
+    // trust the counts (epsilon matchers, property tests) would then
+    // misbehave, so the stored counts must match what the arcs say.
+    if (fst.NumInputEpsilons(s) != ieps || fst.NumOutputEpsilons(s) != oeps) {
+      fail(std::string(operation) + ": state " + std::to_string(s) +
+           " stores epsilon counts (" +
+           std::to_string(fst.NumInputEpsilons(s)) + " input, " +
+           std::to_string(fst.NumOutputEpsilons(s)) +
+           " output) that disagree with its arcs (" + std::to_string(ieps) +
+           " input, " + std::to_string(oeps) + " output)");
     }
   }
 }
@@ -601,11 +617,19 @@ void validate_body_bounded(std::istream &stream, uint64_t max_end,
     const float final_weight = reader.read<float>();
     const uint32_t pos = reader.read<uint32_t>();
     const uint32_t narcs = reader.read<uint32_t>();
-    reader.read<uint32_t>();  // input epsilons
-    reader.read<uint32_t>();  // output epsilons
+    const uint32_t niepsilons = reader.read<uint32_t>();
+    const uint32_t noepsilons = reader.read<uint32_t>();
     if (static_cast<uint64_t>(pos) + static_cast<uint64_t>(narcs) > num_arcs) {
       fail("FST body: arcs of state " + std::to_string(state) +
            " out of range");
+    }
+    // A state cannot have more epsilon arcs than arcs. `validate_fst`
+    // checks the counts against the labels once the arcs are readable.
+    if (niepsilons > narcs || noepsilons > narcs) {
+      fail("FST body: state " + std::to_string(state) +
+           " claims more epsilon arcs (" + std::to_string(niepsilons) +
+           " input, " + std::to_string(noepsilons) + " output) than its " +
+           std::to_string(narcs) + " arcs");
     }
     if (!TropicalWeight(final_weight).Member()) {
       fail("FST body: state " + std::to_string(state) +
@@ -635,6 +659,17 @@ LoadedFst read_fst_bounded(std::istream &stream, uint64_t fst_start,
   reader.seek(fst_start);
   fst::FstHeader header;
   read_fst_header_bounded(stream, max_end, header, true);
+  const uint64_t after_header = reader.position();
+  // The stored property bits are untrusted: OpenFST's `Properties(mask,
+  // true)` returns a bit it already knows without testing it, so a forged
+  // `kAcyclic` would send path enumeration into a cycle and a forged
+  // `kILabelSorted` would hand composition an unsorted FST. Keep only the
+  // bits the concrete type guarantees (and `kError`, which must survive);
+  // everything else is recomputed on demand from the arcs.
+  const uint64_t static_bits = header.FstType() == "vector"
+                                   ? (fst::kExpanded | fst::kMutable)
+                                   : fst::kExpanded;
+  header.SetProperties((header.Properties() & fst::kError) | static_bits);
   if (header.GetFlags() & fst::FstHeader::HAS_ISYMBOLS) {
     validate_symbol_table_bounded(stream, max_end);
   }
@@ -642,8 +677,13 @@ LoadedFst read_fst_bounded(std::istream &stream, uint64_t fst_start,
     validate_symbol_table_bounded(stream, max_end);
   }
   validate_body_bounded(stream, max_end, header);
-  reader.seek(fst_start);
+  // `FstImpl::ReadHeader` (fst.h) copies `*options.header` instead of
+  // reading the header from the stream, then reads the symbol tables and
+  // body from the current position, so resume just after the header with
+  // the stripped copy.
+  reader.seek(after_header);
   fst::FstReadOptions options(key);
+  options.header = &header;
   // Never `mmap`: the stream is a file opened by this bridge or memory.
   options.mode = fst::FstReadOptions::READ;
   LoadedFst loaded;

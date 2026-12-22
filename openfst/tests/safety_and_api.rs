@@ -29,6 +29,8 @@ const SYMBOL_TABLE_MAGIC: i32 = 2_125_658_996;
 const HAS_OSYMBOLS: u32 = 0x2;
 const K_EXPANDED: u64 = 0x1;
 const K_MUTABLE: u64 = 0x2;
+const K_ILABEL_SORTED: u64 = 0x0000_0000_1000_0000;
+const K_ACYCLIC: u64 = 0x0000_0008_0000_0000;
 const INF: f32 = f32::INFINITY;
 
 /// `(ilabel, olabel, weight, nextstate)` as OpenFST stores an arc.
@@ -149,11 +151,23 @@ fn vector_fst(start: i64, states: &[RawState]) -> Vec<u8> {
 /// One `ConstState` (final weight, arc position, arc count, epsilon
 /// counts).
 fn put_const_state(out: &mut Vec<u8>, final_weight: f32, pos: u32, narcs: u32) {
+    put_const_state_with_epsilons(out, final_weight, pos, narcs, 0, 0);
+}
+
+/// One `ConstState` with explicit `niepsilons` and `noepsilons` counts.
+fn put_const_state_with_epsilons(
+    out: &mut Vec<u8>,
+    final_weight: f32,
+    pos: u32,
+    narcs: u32,
+    niepsilons: u32,
+    noepsilons: u32,
+) {
     put_f32(out, final_weight);
     put_u32(out, pos);
     put_u32(out, narcs);
-    put_u32(out, 0);
-    put_u32(out, 0);
+    put_u32(out, niepsilons);
+    put_u32(out, noepsilons);
 }
 
 fn const_fst(start: i64, states: &[RawState]) -> Vec<u8> {
@@ -187,6 +201,36 @@ fn const_fst_with_state(final_weight: f32, pos: u32, narcs: u32, arcs: &[RawArc]
     for &arc in arcs {
         put_arc(&mut out, arc);
     }
+    out
+}
+
+/// A one-state final `const` FST holding `arcs` (all looping back to state
+/// 0) whose state table claims `niepsilons` and `noepsilons` regardless of
+/// the labels actually stored.
+fn const_fst_with_epsilons(niepsilons: u32, noepsilons: u32, arcs: &[RawArc]) -> Vec<u8> {
+    let narcs = u32::try_from(arcs.len()).unwrap();
+    let header = Header::constant(1, i64::from(narcs), 0);
+    let mut out = header.bytes();
+    put_const_state_with_epsilons(&mut out, 0.0, 0, narcs, niepsilons, noepsilons);
+    for &arc in arcs {
+        put_arc(&mut out, arc);
+    }
+    out
+}
+
+/// The length prefix stored at `at`.
+fn len_at(bytes: &[u8], at: usize) -> usize {
+    usize::try_from(i32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())).unwrap()
+}
+
+/// `fst` (a `vector` or `const` entry built by this file) with its header's
+/// property word replaced by `properties`.
+fn with_properties(fst: &[u8], properties: u64) -> Vec<u8> {
+    // magic, two length-prefixed strings, version, flags, then properties.
+    let arc_type_at = 8 + len_at(fst, 4);
+    let properties_at = arc_type_at + 4 + len_at(fst, arc_type_at) + 4 + 4;
+    let mut out = fst.to_vec();
+    out[properties_at..properties_at + 8].copy_from_slice(&properties.to_le_bytes());
     out
 }
 
@@ -522,6 +566,133 @@ fn out_of_range_states_labels_and_weights_are_rejected() {
     ];
     for (what, entry) in cases {
         assert_read_rejects(what, "a", &sttable(&[("a", entry)]));
+    }
+}
+
+#[test]
+fn const_epsilon_counts_must_match_the_arcs() {
+    // The arc count bounds the epsilon counts: refused by the body check.
+    let cases = [
+        (
+            "const niepsilons > narcs",
+            const_fst_with_epsilons(2, 0, &[(1, 1, 0.0, 0)]),
+        ),
+        (
+            "const noepsilons > narcs",
+            const_fst_with_epsilons(0, 2, &[(1, 1, 0.0, 0)]),
+        ),
+        // In range, but not what the labels say: refused after the read.
+        (
+            "const niepsilons = 1 with a non-epsilon arc",
+            const_fst_with_epsilons(1, 0, &[(1, 1, 0.0, 0)]),
+        ),
+        (
+            "const noepsilons = 1 with a non-epsilon arc",
+            const_fst_with_epsilons(0, 1, &[(1, 1, 0.0, 0)]),
+        ),
+        (
+            "const niepsilons = 0 with an input-epsilon arc",
+            const_fst_with_epsilons(0, 0, &[(0, 1, 0.0, 0)]),
+        ),
+        (
+            "const noepsilons = 0 with an output-epsilon arc",
+            const_fst_with_epsilons(0, 0, &[(1, 0, 0.0, 0)]),
+        ),
+    ];
+    for (what, entry) in cases {
+        assert_read_rejects(what, "a", &sttable(&[("a", entry)]));
+    }
+
+    // The same state with honest counts reads fine.
+    let honest = const_fst_with_epsilons(1, 2, &[(0, 0, 0.0, 0), (1, 0, 0.0, 0)]);
+    let opened = open_both(&sttable(&[("a", honest)]));
+    for (how, far) in opened.both() {
+        let fst = far
+            .get("a")
+            .unwrap_or_else(|error| panic!("{how}: {error}"));
+        assert_eq!(fst.num_arcs_total(), 2, "{how}");
+        let sorted = far
+            .get_sorted("a", SortOrder::InputLabel)
+            .unwrap_or_else(|error| panic!("{how}: {error}"));
+        assert_eq!(sorted.num_arcs_total(), 2, "{how}");
+    }
+}
+
+#[test]
+fn forged_acyclic_property_does_not_send_path_enumeration_into_a_cycle() {
+    // State 0 -> 1 on 1:1, state 1 -> 0 on 2:2, state 1 final: a cycle,
+    // with the header swearing it is acyclic. OpenFST trusts a known
+    // property bit without testing it, so the bit must not survive the read.
+    let cyclic = vector_fst(
+        0,
+        &[(INF, vec![(1, 1, 0.0, 1)]), (0.0, vec![(2, 2, 0.0, 0)])],
+    );
+    let forged = with_properties(&cyclic, K_EXPANDED | K_MUTABLE | K_ACYCLIC);
+    let opened = open_both(&sttable(&[("a", forged)]));
+    for (how, far) in opened.both() {
+        let fst = far
+            .get("a")
+            .unwrap_or_else(|error| panic!("{how}: {error}"));
+        assert_eq!(fst.num_states(), 2, "{how}");
+        assert!(!fst.properties().is_acyclic(), "{how}: forged bit survived");
+        let paths = enumerate_paths(&fst, None).map(|paths| paths.len());
+        assert!(
+            matches!(
+                paths,
+                Err(Error::Operation {
+                    operation: Operation::EnumeratePaths,
+                    ..
+                })
+            ),
+            "{how}: enumerate_paths on a cyclic FST returned {paths:?}"
+        );
+    }
+}
+
+#[test]
+fn forged_sorted_property_does_not_skip_the_arc_sort() {
+    // State 0 -> 1 on 2:10 then 1:20 (not input-sorted), state 1 final, with
+    // the header swearing the arcs are input-label sorted.
+    let unsorted_const = const_fst(
+        0,
+        &[
+            (INF, vec![(2, 10, 0.5, 1), (1, 20, 1.0, 1)]),
+            (0.0, Vec::new()),
+        ],
+    );
+    let forged = with_properties(&unsorted_const, K_EXPANDED | K_ILABEL_SORTED);
+    let opened = open_both(&sttable(&[("a", forged)]));
+    for (how, far) in opened.both() {
+        let stored = far
+            .get("a")
+            .unwrap_or_else(|error| panic!("{how}: {error}"));
+        assert!(
+            !stored.properties().is_input_label_sorted(),
+            "{how}: forged bit survived"
+        );
+
+        let sorted = far
+            .get_sorted("a", SortOrder::InputLabel)
+            .unwrap_or_else(|error| panic!("{how}: {error}"));
+        assert!(sorted.properties().is_input_label_sorted(), "{how}");
+        let arcs: Vec<Tr> = sorted.arcs(state(0)).unwrap().collect();
+        assert_eq!(arcs, vec![tr(1, 20, 1.0, 1), tr(2, 10, 0.5, 1)], "{how}");
+        assert!(
+            arcs.windows(2).all(|pair| pair[0].ilabel < pair[1].ilabel),
+            "{how}: arcs not strictly ascending by input label: {arcs:?}"
+        );
+
+        // Composition needs the right side genuinely sorted.
+        let input = LinearFst::from_labels(&[label(2)])
+            .unwrap()
+            .to_fst()
+            .unwrap();
+        let lattice = compose(&input, &sorted).unwrap_or_else(|error| panic!("{how}: {error}"));
+        let best = shortest_path(&lattice)
+            .unwrap()
+            .expect("label 2 is accepted");
+        assert_eq!(best.output_labels().collect::<Vec<_>>(), vec![label(10)]);
+        assert_eq!(best.weight(), Weight::new(0.5), "{how}");
     }
 }
 

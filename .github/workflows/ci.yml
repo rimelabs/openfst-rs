@@ -80,7 +80,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: >-
           cargo +nightly test -Z build-std --target x86_64-unknown-linux-gnu
-          -p openfst --test concurrency --test stress_concurrency --test safety_and_api
+          -p openfst --test concurrency --test stress_concurrency
+      # `diagnostics_are_captured_per_thread` makes OpenFST `LOG(ERROR)` on
+      # eight threads at once. The capture buffer is per thread, but the
+      # writes all go through the one global `std::cerr` object without a
+      # lock, and libstdc++'s `std::__ostream_insert` resets
+      # `std::ios_base::width(0)` on that shared object unsynchronized, so
+      # TSan reports a race inside libstdc++ that this crate cannot fix.
+      # The rest of the file runs under TSan.
+      - run: >-
+          cargo +nightly test -Z build-std --target x86_64-unknown-linux-gnu
+          -p openfst --test safety_and_api -- --skip diagnostics_are_captured_per_thread
 
   package:
     name: package

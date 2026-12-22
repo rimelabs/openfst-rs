@@ -245,8 +245,11 @@ errors, with some process-wide caveats:
   `Error::Operation` message (for example, the `ComposeFst: 1st argument
   cannot match on output labels ...` text of an unsorted composition).
   Outside a call, and on threads not inside one, `std::cerr` behaves as
-  before. Nothing is shared between threads, so concurrent failures never
-  mix their messages.
+  before. The capture buffers share nothing, so concurrent failures never
+  mix their messages; concurrent OpenFST `LOG(ERROR)` calls do still share
+  OpenFST's one global `std::cerr` stream object, whose internal formatting
+  state (such as the width libstdc++ resets after every insertion) is
+  unsynchronized.
 - **`CHECK` and `LOG(FATAL)` always exit.** OpenFST's `CHECK` macros and
   `LOG(FATAL)` call `exit(1)` unconditionally, in release builds as well as
   debug builds. Defining `NDEBUG` only disables `DCHECK` and `assert`.
