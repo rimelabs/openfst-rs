@@ -145,8 +145,13 @@ fn build_with_prefix(manifest_dir: &Path, prefix: &Path) {
 
 /// Resolve OpenFST through `pkg-config`.
 fn build_with_pkg_config(manifest_dir: &Path) {
+    // Probe without emitting link flags: `openfst_bridge` must precede
+    // `fstfar` and `fst` on the linker command line, because single-pass
+    // linkers only resolve a static archive's symbols for references seen
+    // before it. The link metadata is emitted after the bridge is compiled.
     let library = pkg_config::Config::new()
         .atleast_version("1.8.4")
+        .cargo_metadata(false)
         .probe("openfst")
         .unwrap_or_else(|error| {
             panic!(
@@ -172,6 +177,14 @@ fn build_with_pkg_config(manifest_dir: &Path) {
     {
         println!("cargo:rustc-link-lib=fstfar");
     }
+
+    // Now emit openfst's own link metadata, so the final order is
+    // `openfst_bridge -> fstfar -> fst`.
+    pkg_config::Config::new()
+        .atleast_version("1.8.4")
+        .cargo_metadata(true)
+        .probe("openfst")
+        .expect("openfst-sys: openfst pkg-config probe succeeded above");
 }
 
 /// Compile the vendored OpenFST 1.8.4 sources.
@@ -180,15 +193,11 @@ fn build_vendored(manifest_dir: &Path, vendored: &Path, include_dir: &Path) {
     println!("cargo:rerun-if-changed={}", include_dir.display());
     println!("cargo:include={}", include_dir.display());
 
-    let mut bridge = bridge_build(manifest_dir, &[include_dir.to_path_buf()]);
-    for source in OPENFST_CORE_SOURCES {
-        let path = vendored.join(source);
-        println!("cargo:rerun-if-changed={}", path.display());
-        bridge.file(path);
-    }
-    bridge.compile("openfst_bridge");
-
     // The registration objects, force-linked (see the constant's doc).
+    // `fst-types.cc` references symbols defined in `openfst_bridge`, so with
+    // single-pass static archive resolution `openfst_registration` must come
+    // before `openfst_bridge` on the linker command line: emit its link
+    // metadata first.
     let mut registration = cc::Build::new();
     configure(&mut registration, &[include_dir.to_path_buf()]);
     registration.cargo_metadata(false);
@@ -199,6 +208,14 @@ fn build_vendored(manifest_dir: &Path, vendored: &Path, include_dir: &Path) {
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static:+whole-archive=openfst_registration");
+
+    let mut bridge = bridge_build(manifest_dir, &[include_dir.to_path_buf()]);
+    for source in OPENFST_CORE_SOURCES {
+        let path = vendored.join(source);
+        println!("cargo:rerun-if-changed={}", path.display());
+        bridge.file(path);
+    }
+    bridge.compile("openfst_bridge");
 }
 
 /// Compiler settings shared by every C++ object.

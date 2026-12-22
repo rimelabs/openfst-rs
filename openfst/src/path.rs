@@ -6,12 +6,14 @@ use crate::{Arc, Label, Weight};
 /// One successful path through an FST: its arcs in order plus the final
 /// weight of the state it ends in.
 ///
-/// Paths from [`shortest_paths`](crate::shortest_paths) with `n > 1` and
-/// from [`n_best`](crate::n_best) carry three `(0, 0)` bookkeeping arcs
-/// from OpenFST's `NShortestPath` tree (one from the start state per path,
-/// one for the reversed final weight, one to the superfinal state), with
-/// weights that are part of the path total. [`arcs`](Path::arcs) and
-/// [`len`](Path::len) expose them; [`input_labels`](Path::input_labels),
+/// Paths from [`shortest_paths`](crate::shortest_paths) with `n > 1` carry
+/// three `(0, 0)` bookkeeping arcs from OpenFST's `NShortestPath` tree (one
+/// from the start state per path, one for the reversed final weight, one to
+/// the superfinal state), with weights that are part of the path total.
+/// Paths from [`n_best`](crate::n_best) run `fst::Decode`, which folds the
+/// trailing final-epsilon arc into `final_weight`, leaving two leading
+/// `(0, 0)` arcs. [`arcs`](Path::arcs) and [`len`](Path::len) expose these
+/// arcs; [`input_labels`](Path::input_labels),
 /// [`output_labels`](Path::output_labels) filter every epsilon. Paths from
 /// [`shortest_path`](crate::shortest_path) (`n = 1`) have no such arcs.
 #[derive(Clone, Debug, PartialEq)]
