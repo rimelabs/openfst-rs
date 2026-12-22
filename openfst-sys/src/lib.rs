@@ -1,0 +1,18 @@
+//! Low-level cxx bindings to OpenFST 1.8.4, instantiated for `fst::StdArc`.
+//!
+//! The bridge module is re-exported at the crate root: opaque C++ types
+//! ([`FarReader`], [`FstHandle`], [`NBestSearch`], [`StdExpandedFst`],
+//! [`StdVectorFst`]), shared structs ([`Arc`], [`Symbol`], [`Bytes`],
+//! [`PathSet`], [`NBestOutcome`]), and the bridge functions. The `openfst`
+//! crate is the intended entry point; nothing here validates the invariants
+//! it maintains.
+//!
+//! The build script compiles OpenFST from the vendored sources by default,
+//! or links an installation named by `OPENFST_DIR` or found through
+//! `pkg-config`; see the crate's README.
+
+#![deny(unsafe_op_in_unsafe_fn)]
+
+mod ffi;
+
+pub use ffi::bridge::*;

@@ -1,0 +1,44 @@
+[package]
+name = "openfst"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "Apache-2.0"
+description = "Safe Rust bindings to OpenFST 1.8.4 (FAR archives, composition, shortest paths, n-best)"
+repository = "https://github.com/rimelabs/openfst-rs"
+homepage = "https://github.com/rimelabs/openfst-rs"
+documentation = "https://docs.rs/openfst"
+readme = "../README.md"
+keywords = ["openfst", "fst", "wfst", "transducer", "far"]
+categories = ["algorithms", "api-bindings", "text-processing"]
+include = [
+    "src/**/*",
+    "tests/**/*",
+    "benches/**/*",
+    "testdata/*.far",
+    "testdata/make_toy_far.py",
+    "LICENSE",
+    "NOTICE",
+]
+
+[features]
+default = ["vendored"]
+# Compile the OpenFST sources vendored in `openfst-sys`. Without it the
+# build script links an installation found through `pkg-config` or
+# `OPENFST_DIR`.
+vendored = ["openfst-sys/vendored"]
+
+[dependencies]
+openfst-sys = { version = "0.1.0", path = "../openfst-sys", default-features = false }
+cxx = "1.0"
+
+[dev-dependencies]
+tempfile = "3"
+criterion = { version = "0.5", default-features = false }
+
+[package.metadata.docs.rs]
+all-features = true
+
+[[bench]]
+name = "far"
+harness = false
