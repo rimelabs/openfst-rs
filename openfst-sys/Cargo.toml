@@ -1,0 +1,48 @@
+[package]
+name = "openfst-sys"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+links = "openfst"
+license = "Apache-2.0"
+description = "Low-level cxx FFI bindings and bundled OpenFST 1.8.5 build for openfst"
+repository = "https://github.com/rimelabs/openfst-rs"
+homepage = "https://github.com/rimelabs/openfst-rs"
+documentation = "https://docs.rs/openfst-sys"
+readme = "README.md"
+keywords = ["openfst", "fst", "ffi", "sys", "transducer"]
+categories = ["external-ffi-bindings", "algorithms"]
+include = [
+    "build.rs",
+    "src/**/*",
+    "bridge/**/*",
+    "vendor/openfst/AUTHORS",
+    "vendor/openfst/COPYING",
+    "vendor/openfst/NEWS",
+    "vendor/openfst/README",
+    "vendor/openfst/src/include/**/*",
+    "vendor/openfst/src/lib/*.cc",
+    "vendor/openfst/src/extensions/far/stlist.cc",
+    "vendor/openfst/src/extensions/far/sttable.cc",
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+]
+
+[features]
+default = ["vendored"]
+# Compile the trimmed OpenFST 1.8.5 sources vendored under `vendor/openfst`.
+# Without it the build script resolves OpenFST 1.8.5 through `pkg-config`
+# (or `OPENFST_DIR`).
+vendored = []
+
+[dependencies]
+cxx = "1.0"
+
+[build-dependencies]
+cxx-build = "1.0"
+cc = "1.0"
+pkg-config = "0.3"
+
+[package.metadata.docs.rs]
+all-features = true

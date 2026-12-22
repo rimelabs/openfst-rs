@@ -1,0 +1,108 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  fmt:
+    name: rustfmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  clippy:
+    name: clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+      - run: cargo test --workspace --doc
+
+  msrv:
+    name: msrv (1.88.0)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - uses: Swatinem/rust-cache@v2
+      # Only the published crates promise the MSRV; `bench-compare` pulls in
+      # `rustfst`, whose own MSRV may move ahead of 1.88.
+      - run: cargo test -p openfst-sys -p openfst
+
+  docs-rs:
+    name: docs.rs build
+    runs-on: ubuntu-latest
+    env:
+      DOCS_RS: "1"
+      RUSTDOCFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo doc --workspace --no-deps
+
+  tsan:
+    name: thread sanitizer
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: -Z sanitizer=thread
+      CXXFLAGS: -fsanitize=thread
+      LDFLAGS: -fsanitize=thread
+      CC: clang
+      CXX: clang++
+      TSAN_OPTIONS: halt_on_error=1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+      - uses: Swatinem/rust-cache@v2
+      - run: >-
+          cargo +nightly test -Z build-std --target x86_64-unknown-linux-gnu
+          -p openfst --test concurrency --test stress_concurrency
+      # `diagnostics_are_captured_per_thread` makes OpenFST `LOG(ERROR)` on
+      # eight threads at once. The capture buffer is per thread, but the
+      # writes all go through the one global `std::cerr` object without a
+      # lock, and libstdc++'s `std::__ostream_insert` resets
+      # `std::ios_base::width(0)` on that shared object unsynchronized, so
+      # TSan reports a race inside libstdc++ that this crate cannot fix.
+      # The rest of the file runs under TSan.
+      - run: >-
+          cargo +nightly test -Z build-std --target x86_64-unknown-linux-gnu
+          -p openfst --test safety_and_api -- --skip diagnostics_are_captured_per_thread
+
+  package:
+    name: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo package --list -p openfst-sys
+      - run: cargo package --list -p openfst
+      # Builds openfst-sys from its own tarball, so a file missing from the
+      # `include` list fails here rather than after publishing.
+      - run: cargo package -p openfst-sys

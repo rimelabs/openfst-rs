@@ -1,0 +1,24 @@
+openfst-rs
+Copyright 2026 Rime Labs, Inc.
+
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+------------------------------------------------------------------------
+
+This distribution includes a trimmed copy of the source code of OpenFST
+1.8.5 (openfst-sys/vendor/openfst, vendored directly from
+https://github.com/google-research/openfst at tag 1.8.5), a library for
+constructing, combining, optimizing, and searching weighted finite-state
+transducers. The bindings can also link against an installed OpenFST 1.8.5
+through OPENFST_DIR or pkg-config.
+
+OpenFST
+Copyright 2005-2026 Google LLC
+
+Licensed under the Apache License, Version 2.0.
+https://www.openfst.org
+
+The bundled OpenFST sources are unmodified apart from omitting files the
+bindings do not build (command-line tools, tests, and other extensions); see
+openfst-sys/vendor/openfst/COPYING and openfst-sys/vendor/openfst/AUTHORS
+for the original license text and author list.
