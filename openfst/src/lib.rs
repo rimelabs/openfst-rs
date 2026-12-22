@@ -1,7 +1,11 @@
 //! Safe Rust bindings to [OpenFST](https://www.openfst.org) 1.8.4, the C++
-//! weighted finite-state transducer library: reading FST archives (FARs),
-//! symbol tables, linear acceptors, composition, shortest paths, and an
-//! encoded n-best search with a determinization state cap.
+//! weighted finite-state transducer library: reading and writing FST
+//! archives (FARs) and `.fst` files, symbol tables, linear acceptors,
+//! composition, shortest paths, an encoded n-best search with a
+//! determinization state cap, and the Tier-1 algorithms (rational and set
+//! operations, determinization, minimization, pushing, equivalence tests,
+//! encoding, arc mapping, pruning, epsilon removal, shortest distances and
+//! random path generation) with their option structs.
 //!
 //! The C++ side lives in the `openfst-sys` crate, which compiles the
 //! vendored OpenFST sources by default (feature `vendored`, on by default)
@@ -68,7 +72,9 @@
 //!   any number of threads. The justification is on the type.
 //! * [`Fst`] (a `VectorFst`) is `Send` but not `Sync`: one thread at a time.
 //! * [`Far`] is `Send + Sync`: its index is immutable once opened, and a
-//!   file-backed archive reads entries under a mutex.
+//!   file-backed archive reads entries under a mutex. Each [`FarIter`]
+//!   keeps its own cursor, so any number can stream one archive at once.
+//! * [`FarWriter`] is `Send` but not `Sync`: one thread at a time writes.
 //! * Lazy OpenFST objects (`ComposeFst`, `DeterminizeFst`) and iterators
 //!   never cross the bridge: every operation expands its result into an
 //!   owned FST before returning.
@@ -115,6 +121,8 @@ mod algorithms;
 mod error;
 mod far;
 mod fst;
+mod io;
+mod ops;
 mod path;
 mod symbol_table;
 mod types;
@@ -124,9 +132,17 @@ pub use algorithms::{
     compose, enumerate_paths, n_best, shortest_path, shortest_paths, NBestOptions, NBestSearch,
 };
 pub use error::{Error, Operation, Result};
-pub use far::{ArcType, Far, FarType};
+pub use far::{ArcType, Far, FarIter, FarType, FarWriter};
 pub use fst::{
     Arcs, Fst, FstView, LinearFst, Piece, ProjectType, Properties, SortOrder, SortedFst,
+};
+pub use ops::{
+    arc_map, compose_with_options, decode, determinize, difference, difference_with_options,
+    encode, equal, equivalent, intersect, intersect_with_options, isomorphic, prune, push,
+    rand_gen, reverse, shortest_distance, shortest_path_fst, ArcMapKind, ClosureType,
+    ComposeFilter, ComposeOptions, DeterminizeOptions, DeterminizeType, EncodeFlags, EncodeTable,
+    MinimizeOptions, PruneOptions, PushOptions, RandArcSelector, RandGenOptions, ReweightType,
+    RmEpsilonOptions, ShortestDistanceOptions, ShortestPathOptions,
 };
 pub use path::Path;
 pub use symbol_table::{SymbolTable, SymbolTableIntoIter, SymbolTableIter};

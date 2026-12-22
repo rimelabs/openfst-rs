@@ -21,6 +21,26 @@ pub enum Operation {
     FarList,
     /// [`Far::contains`](crate::Far::contains).
     FarContains,
+    /// [`Far::iter`](crate::Far::iter) and the [`FarIter`](crate::FarIter)
+    /// it returns.
+    FarIter,
+    /// [`FarWriter::create`](crate::FarWriter::create),
+    /// [`FarWriter::add`](crate::FarWriter::add) and
+    /// [`FarWriter::finish`](crate::FarWriter::finish).
+    FarWrite,
+    /// [`Fst::read_file`](crate::Fst::read_file),
+    /// [`Fst::read_bytes`](crate::Fst::read_bytes),
+    /// [`SortedFst::read_file`](crate::SortedFst::read_file) and
+    /// [`SortedFst::read_bytes`](crate::SortedFst::read_bytes).
+    FstRead,
+    /// [`FstView::write_file`](crate::FstView::write_file) and
+    /// [`FstView::write_bytes`](crate::FstView::write_bytes).
+    FstWrite,
+    /// [`FstView::verify`](crate::FstView::verify).
+    Verify,
+    /// [`FstView::num_input_epsilons`](crate::FstView::num_input_epsilons) and
+    /// [`FstView::num_output_epsilons`](crate::FstView::num_output_epsilons).
+    NumEpsilons,
     /// [`Fst::try_new`](crate::Fst::try_new).
     FstNew,
     /// [`LinearFst::to_fst`](crate::LinearFst::to_fst).
@@ -45,29 +65,97 @@ pub enum Operation {
     InputSymbols,
     /// [`FstView::output_symbols`](crate::FstView::output_symbols).
     OutputSymbols,
-    /// [`Fst::add_state`](crate::Fst::add_state).
+    /// [`Fst::set_input_symbols`](crate::Fst::set_input_symbols).
+    SetInputSymbols,
+    /// [`Fst::set_output_symbols`](crate::Fst::set_output_symbols).
+    SetOutputSymbols,
+    /// [`Fst::add_state`](crate::Fst::add_state) and
+    /// [`Fst::add_states`](crate::Fst::add_states).
     AddState,
+    /// [`Fst::delete_states`](crate::Fst::delete_states) and
+    /// [`Fst::delete_all_states`](crate::Fst::delete_all_states).
+    DeleteStates,
+    /// [`Fst::delete_arcs`](crate::Fst::delete_arcs) and
+    /// [`Fst::delete_arcs_count`](crate::Fst::delete_arcs_count).
+    DeleteArcs,
+    /// [`Fst::reserve_states`](crate::Fst::reserve_states).
+    ReserveStates,
+    /// [`Fst::reserve_arcs`](crate::Fst::reserve_arcs).
+    ReserveArcs,
     /// [`Fst::set_start`](crate::Fst::set_start).
     SetStart,
     /// [`Fst::set_final`](crate::Fst::set_final).
     SetFinal,
     /// [`Fst::add_arc`](crate::Fst::add_arc).
     AddArc,
+    /// [`Fst::set_arc`](crate::Fst::set_arc).
+    SetArc,
     /// [`Fst::arc_sort`](crate::Fst::arc_sort).
     ArcSort,
-    /// [`Fst::rm_epsilon`](crate::Fst::rm_epsilon).
+    /// [`Fst::rm_epsilon`](crate::Fst::rm_epsilon) and
+    /// [`Fst::rm_epsilon_with`](crate::Fst::rm_epsilon_with).
     RmEpsilon,
-    /// [`Fst::prune`](crate::Fst::prune).
+    /// [`Fst::prune`](crate::Fst::prune),
+    /// [`Fst::prune_with`](crate::Fst::prune_with) and
+    /// [`prune`](crate::prune).
     Prune,
     /// [`Fst::project`](crate::Fst::project).
     Project,
     /// [`Fst::connect`](crate::Fst::connect).
     Connect,
-    /// [`compose`](crate::compose).
+    /// [`compose`](crate::compose) and
+    /// [`compose_with_options`](crate::compose_with_options).
     Compose,
-    /// [`shortest_path`](crate::shortest_path) and
-    /// [`shortest_paths`](crate::shortest_paths).
+    /// [`shortest_path`](crate::shortest_path),
+    /// [`shortest_paths`](crate::shortest_paths) and
+    /// [`shortest_path_fst`](crate::shortest_path_fst).
     ShortestPath,
+    /// [`Fst::union`](crate::Fst::union).
+    Union,
+    /// [`Fst::concat`](crate::Fst::concat).
+    Concat,
+    /// [`Fst::closure`](crate::Fst::closure).
+    Closure,
+    /// [`reverse`](crate::reverse).
+    Reverse,
+    /// [`intersect`](crate::intersect) and
+    /// [`intersect_with_options`](crate::intersect_with_options).
+    Intersect,
+    /// [`difference`](crate::difference) and
+    /// [`difference_with_options`](crate::difference_with_options).
+    Difference,
+    /// [`determinize`](crate::determinize).
+    Determinize,
+    /// [`Fst::minimize`](crate::Fst::minimize) and
+    /// [`Fst::minimize_with`](crate::Fst::minimize_with).
+    Minimize,
+    /// [`push`](crate::push).
+    Push,
+    /// [`equivalent`](crate::equivalent).
+    Equivalent,
+    /// [`isomorphic`](crate::isomorphic).
+    Isomorphic,
+    /// [`equal`](crate::equal).
+    Equal,
+    /// [`Fst::invert`](crate::Fst::invert).
+    Invert,
+    /// [`Fst::top_sort`](crate::Fst::top_sort).
+    TopSort,
+    /// [`Fst::state_sort`](crate::Fst::state_sort).
+    StateSort,
+    /// [`Fst::relabel`](crate::Fst::relabel) and
+    /// [`Fst::relabel_with_tables`](crate::Fst::relabel_with_tables).
+    Relabel,
+    /// [`encode`](crate::encode) and [`Fst::encode`](crate::Fst::encode).
+    Encode,
+    /// [`decode`](crate::decode) and [`Fst::decode`](crate::Fst::decode).
+    Decode,
+    /// [`arc_map`](crate::arc_map) and [`Fst::arc_map`](crate::Fst::arc_map).
+    ArcMap,
+    /// [`shortest_distance`](crate::shortest_distance).
+    ShortestDistance,
+    /// [`rand_gen`](crate::rand_gen).
+    RandGen,
     /// [`enumerate_paths`](crate::enumerate_paths) and the decoding of any
     /// path set.
     EnumeratePaths,
@@ -78,6 +166,18 @@ pub enum Operation {
     NBestBest,
     /// [`Fst::from_raw_vector_fst`](crate::Fst::from_raw_vector_fst).
     RawInterop,
+    /// [`SymbolTable::read_file`](crate::SymbolTable::read_file),
+    /// [`SymbolTable::read_bytes`](crate::SymbolTable::read_bytes),
+    /// [`SymbolTable::read_text_file`](crate::SymbolTable::read_text_file) and
+    /// [`SymbolTable::read_text`](crate::SymbolTable::read_text).
+    SymbolTableRead,
+    /// [`SymbolTable::write_file`](crate::SymbolTable::write_file),
+    /// [`SymbolTable::write_bytes`](crate::SymbolTable::write_bytes),
+    /// [`SymbolTable::write_text_file`](crate::SymbolTable::write_text_file)
+    /// and [`SymbolTable::write_text`](crate::SymbolTable::write_text).
+    SymbolTableWrite,
+    /// [`SymbolTable::labeled_checksum`](crate::SymbolTable::labeled_checksum).
+    SymbolTableChecksum,
 }
 
 impl Operation {
@@ -89,6 +189,12 @@ impl Operation {
             Operation::FarRead => "FAR read",
             Operation::FarList => "FAR entry names",
             Operation::FarContains => "FAR contains",
+            Operation::FarIter => "FAR iteration",
+            Operation::FarWrite => "FAR write",
+            Operation::FstRead => "FST read",
+            Operation::FstWrite => "FST write",
+            Operation::Verify => "verify",
+            Operation::NumEpsilons => "epsilon count",
             Operation::FstNew => "FST construction",
             Operation::FstLinear => "linear FST",
             Operation::FstCopy => "FST copy",
@@ -101,10 +207,17 @@ impl Operation {
             Operation::Arcs => "arcs",
             Operation::InputSymbols => "input symbols",
             Operation::OutputSymbols => "output symbols",
+            Operation::SetInputSymbols => "set input symbols",
+            Operation::SetOutputSymbols => "set output symbols",
             Operation::AddState => "add state",
+            Operation::DeleteStates => "delete states",
+            Operation::DeleteArcs => "delete arcs",
+            Operation::ReserveStates => "reserve states",
+            Operation::ReserveArcs => "reserve arcs",
             Operation::SetStart => "set start",
             Operation::SetFinal => "set final",
             Operation::AddArc => "add arc",
+            Operation::SetArc => "set arc",
             Operation::ArcSort => "arc sort",
             Operation::RmEpsilon => "epsilon removal",
             Operation::Prune => "prune",
@@ -112,10 +225,34 @@ impl Operation {
             Operation::Connect => "connect",
             Operation::Compose => "compose",
             Operation::ShortestPath => "shortest path",
+            Operation::Union => "union",
+            Operation::Concat => "concat",
+            Operation::Closure => "closure",
+            Operation::Reverse => "reverse",
+            Operation::Intersect => "intersect",
+            Operation::Difference => "difference",
+            Operation::Determinize => "determinize",
+            Operation::Minimize => "minimize",
+            Operation::Push => "push",
+            Operation::Equivalent => "equivalent",
+            Operation::Isomorphic => "isomorphic",
+            Operation::Equal => "equal",
+            Operation::Invert => "invert",
+            Operation::TopSort => "top sort",
+            Operation::StateSort => "state sort",
+            Operation::Relabel => "relabel",
+            Operation::Encode => "encode",
+            Operation::Decode => "decode",
+            Operation::ArcMap => "arc map",
+            Operation::ShortestDistance => "shortest distance",
+            Operation::RandGen => "random generation",
             Operation::EnumeratePaths => "path enumeration",
             Operation::NBest => "n-best",
             Operation::NBestBest => "n-best one-best",
             Operation::RawInterop => "from_raw_vector_fst",
+            Operation::SymbolTableRead => "symbol table read",
+            Operation::SymbolTableWrite => "symbol table write",
+            Operation::SymbolTableChecksum => "symbol table checksum",
         }
     }
 }

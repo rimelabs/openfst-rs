@@ -1,11 +1,13 @@
 //! Low-level cxx bindings to OpenFST 1.8.4, instantiated for `fst::StdArc`.
 //!
 //! The bridge module is re-exported at the crate root: opaque C++ types
-//! ([`FarReader`], [`FstHandle`], [`NBestSearch`], [`StdExpandedFst`],
-//! [`StdVectorFst`]), shared structs ([`Arc`], [`Symbol`], [`Bytes`],
-//! [`PathSet`], [`NBestOutcome`]), and the bridge functions. The `openfst`
-//! crate is the intended entry point; nothing here validates the invariants
-//! it maintains.
+//! ([`FarReader`], [`FarIterState`], [`FarWriter`], [`FstHandle`],
+//! [`NBestSearch`], [`EncodeTable`], [`StdExpandedFst`], [`StdVectorFst`]),
+//! shared structs ([`Arc`], [`Symbol`], [`SymbolTableData`], [`Bytes`],
+//! [`PathSet`], [`NBestOutcome`], [`LabelPair`]), and the bridge
+//! functions. The `openfst` crate is the
+//! intended entry point; nothing here validates the invariants it
+//! maintains.
 //!
 //! Every fallible function returns `Result`: the bridge throws
 //! `std::runtime_error` and never lets an exception reach a `noexcept`

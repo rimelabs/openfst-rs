@@ -9,7 +9,7 @@ The workspace has two crates:
 | Crate | Purpose |
 | --- | --- |
 | [`openfst-sys`](openfst-sys) | The cxx FFI bridge and the OpenFST build. |
-| [`openfst`](openfst) | The safe API: FSTs, FAR archives, composition, shortest paths, n-best search. |
+| [`openfst`](openfst) | The safe API: `.fst` and FAR I/O, symbol tables, FST mutation and properties, composition, determinization and the other Tier-1 algorithms, shortest paths, n-best search. |
 
 ## When to use this instead of `rustfst`
 
@@ -24,9 +24,11 @@ and a broader algorithm surface than this crate exposes.
   paths, and determinization behave exactly as they do in the C++ tools
   and in Python bindings such as `pynini`. Grammars and expected outputs
   produced with those tools carry over without surprises.
-- **Native FAR reading.** `Far::open` reads OpenFST's `sttable` archives
-  from a path and `Far::from_bytes` reads one already in memory, without
-  touching the filesystem. Both validate the archive the same way (see
+- **Native FAR and `.fst` I/O.** `Far::open` reads OpenFST's `sttable`
+  and `stlist` archives from a path and `Far::from_bytes` reads one already
+  in memory, without touching the filesystem; `FarWriter` writes either
+  format, and `Fst::read_file` / `FstView::write_file` handle standalone
+  `.fst` files. Every read validates the bytes the same way (see
   [FAR support](#far-support)).
 
 Only `fst::StdArc` (tropical weights) is instantiated.
@@ -107,7 +109,7 @@ fn main() -> openfst::Result<()> {
         println!("{}: {} labels", path.weight(), path.len());
     }
 
-    // The same archive, from bytes already in memory (an `sttable` only).
+    // The same archive, from bytes already in memory.
     let bytes = std::fs::read("grammars.far").expect("readable archive");
     let in_memory = Far::from_bytes(&bytes)?;
     let tokenizer = in_memory
@@ -124,11 +126,64 @@ hold values OpenFST accepts (never negative); a transition is a `Tr`. A
 search that finds nothing returns `Ok(None)` (`shortest_path`) or an empty
 `Vec` (`shortest_paths`, `n_best`, `enumerate_paths`), never an error.
 
+## API overview
+
+Everything below runs OpenFST 1.8.4's own code over `StdArc`; the API
+reference on docs.rs has a runnable example on each entry point.
+
+- **Standalone `.fst` I/O.** `Fst::read_file` / `Fst::read_bytes` read a
+  `vector` or `const` FST (`fstcompile`'s output) into a mutable `Fst`;
+  `SortedFst::read_file` / `SortedFst::read_bytes` read straight into a
+  shareable, arc-sorted `SortedFst`, using a `const` file that is already
+  sorted the requested way as stored. `FstView::write_file` and
+  `FstView::write_bytes` write either kind back in OpenFST's format, symbol
+  tables included. Every read is bounds-checked like an archive entry (see
+  [FAR support](#far-support)).
+- **FAR writing and streaming.** `FarWriter::create` writes an `sttable` or
+  `stlist` archive entry by entry in key order, as `farcreate` would;
+  `Far::iter` streams any archive in order, which is the only way through
+  an `stlist`, while `Far::get`, `Far::get_sorted`, `Far::contains` and
+  `Far::entry_names` address an `sttable` by key.
+- **Symbol tables.** `SymbolTable` is a plain Rust value: build one with
+  `add_symbol` / `add_symbol_with_key` / `remove_symbol`, look up either
+  way, iterate, and read or write it in OpenFST's binary and text formats
+  (`read_file`, `read_text`, `write_bytes`, `write_text`, ...);
+  `labeled_checksum` is OpenFST's own digest. `Fst::set_input_symbols` and
+  `Fst::set_output_symbols` attach a table to an FST, where `.fst` files
+  and FAR entries carry it.
+- **Mutation and inspection.** Beyond `add_state`, `add_arc`, `set_start`
+  and `set_final`: `add_states`, `delete_states`, `delete_all_states`,
+  `delete_arcs`, `delete_arcs_count`, `set_arc`, `reserve_states`,
+  `reserve_arcs`, `num_input_epsilons`, `num_output_epsilons`, `verify`,
+  and `type_name`. `Properties` carries all 35 of OpenFST's property bits
+  as named constants with the usual set operators; `FstView::properties`
+  computes every pair, `known_properties` reports what is cached, and
+  `properties_with` asks for a mask with or without computing it.
+- **Tier-1 algorithms.** Rational operations (`Fst::union`, `Fst::concat`,
+  `Fst::closure`, `reverse`); composition with explicit options and the set
+  operations `intersect` and `difference` (`ComposeOptions`,
+  `ComposeFilter`); `determinize` (`DeterminizeOptions`, `DeterminizeType`),
+  `Fst::minimize` (`MinimizeOptions`), `push` (`PushOptions`,
+  `ReweightType`) and the tests `equivalent`, `isomorphic` and `equal`;
+  `Fst::invert`, `Fst::top_sort`, `Fst::state_sort`, `Fst::relabel`,
+  `Fst::relabel_with_tables`, `encode` / `decode` (`EncodeFlags`,
+  `EncodeTable`) and `arc_map` (`ArcMapKind`); `shortest_path_fst`
+  (`ShortestPathOptions`), `shortest_distance` (`ShortestDistanceOptions`),
+  `prune` (`PruneOptions`), `Fst::rm_epsilon_with` (`RmEpsilonOptions`) and
+  `rand_gen` (`RandGenOptions`, `RandArcSelector`). Each option struct is
+  `Copy`, built with `const fn` setters, and checked before OpenFST runs: a
+  non-member weight, a delta that is not positive and finite, or a count
+  beyond `i32::MAX` is an error, not undefined behaviour inside OpenFST.
+
 ## FAR support
 
 `Far::open` and `Far::from_bytes` read `sttable` archives of `standard`
-arcs, the format `farcompilestrings` and `pynini.Far` write by default.
-`stlist` and single-`fst` archives are reported by name as `Error::Open`.
+arcs, the format `farcompilestrings` and `pynini.Far` write by default, and
+`stlist` archives, which have no index: an `stlist` can only be streamed in
+order with `Far::iter`, and `get`, `get_sorted`, `contains` and
+`entry_names` report an `Error::Operation` on one. A single-`fst` file is
+reported by name as `Error::Open`; read it with `Fst::read_file`.
+`FarWriter` writes either archive format in OpenFST's own layout.
 
 Both constructors parse and bounds-check the key index once, and every
 entry read is validated before OpenFST deserializes it: the FST header
@@ -216,15 +271,21 @@ to be set.
 - `Fst` (a `VectorFst`) is `Send` but not `Sync`: one thread at a time.
 - `NBestSearch` is `Send` but not `Sync`, for the same reason.
 - `Far` is `Send + Sync`. Its index is immutable once opened; a file-backed
-  archive reads entries under a mutex.
+  archive reads entries under a mutex. Each `FarIter` keeps its own cursor
+  and is `Send`, so any number of threads can stream one archive at once.
+- `FarWriter` is `Send` but not `Sync`: it owns its file stream, and one
+  thread at a time writes.
+- `EncodeTable` is `Send` but not `Sync`: OpenFST's `EncodeMapper` is only
+  thread-compatible.
+- `SymbolTable` is a plain Rust value, `Send + Sync` like any other.
 - Lazy OpenFST objects (`ComposeFst`, `DeterminizeFst`) and iterators never
   cross the bridge. Every operation expands its result into an owned FST
   before returning.
 
 These claims are checked at compile time in `openfst/tests/properties.rs`
-(`static_assertions`, plus `compile_fail` doctests on `Fst` and
-`NBestSearch`), and the `concurrency` and `stress_concurrency` tests
-exercise them under ThreadSanitizer in CI.
+(`static_assertions`, plus `compile_fail` doctests on `Fst`, `NBestSearch`,
+`FarWriter` and `EncodeTable`), and the `concurrency` and
+`stress_concurrency` tests exercise them under ThreadSanitizer in CI.
 
 ## Error handling
 

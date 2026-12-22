@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use openfst::{
     compose, enumerate_paths, n_best, shortest_path, shortest_paths, ArcType, Error, Far, FarType,
-    Fst, FstView, Label, LinearFst, NBestOptions, NBestSearch, Operation, SortOrder, StateId,
-    SymbolTable, Tr, Weight,
+    Fst, FstView, Label, LinearFst, NBestOptions, NBestSearch, Operation, Properties, SortOrder,
+    StateId, SymbolTable, Tr, Weight,
 };
 
 mod common;
@@ -737,23 +737,68 @@ fn empty_sttable_opens_identically_from_a_file_and_from_bytes() {
 
 #[test]
 fn other_archive_formats_are_rejected_by_name() {
-    for (magic, name) in [(STLIST_MAGIC, "stlist"), (FST_MAGIC, "single-FST")] {
-        let mut bytes = Vec::new();
-        put_i32(&mut bytes, magic);
-        put_i32(&mut bytes, 1);
-        put_i64(&mut bytes, 0);
-        put_i64(&mut bytes, 0);
-        let opened = open_both(&bytes);
-        for (how, far) in opened.each() {
-            match far {
-                Err(Error::Open { message, .. }) => {
-                    assert!(message.contains(name), "{how}: {message}");
-                    assert!(message.contains("sttable"), "{how}: {message}");
+    // A bare FST is not an archive: the error names the format and points
+    // at the standalone readers.
+    let mut bytes = Vec::new();
+    put_i32(&mut bytes, FST_MAGIC);
+    put_i32(&mut bytes, 1);
+    put_i64(&mut bytes, 0);
+    put_i64(&mut bytes, 0);
+    let opened = open_both(&bytes);
+    for (how, far) in opened.each() {
+        match far {
+            Err(Error::Open { message, .. }) => {
+                assert!(message.contains("single-FST"), "{how}: {message}");
+                assert!(message.contains("Fst::read_file"), "{how}: {message}");
+                assert!(message.contains("Fst::read_bytes"), "{how}: {message}");
+            }
+            other => panic!("single-FST via {how}: expected an open error, got {other:?}"),
+        }
+    }
+
+    // An stlist opens as a streaming archive: the same bytes after its
+    // header read as an empty key, the end marker, so this one is empty.
+    let mut bytes = Vec::new();
+    put_i32(&mut bytes, STLIST_MAGIC);
+    put_i32(&mut bytes, 1);
+    put_i64(&mut bytes, 0);
+    put_i64(&mut bytes, 0);
+    let opened = open_both(&bytes);
+    for (how, far) in opened.both() {
+        assert_eq!(far.far_type(), FarType::StList, "{how}");
+        assert_eq!(far.arc_type(), ArcType::Standard, "{how}");
+        assert_eq!(far.iter().count(), 0, "{how}");
+        for (what, result) in [
+            ("entry_names", far.entry_names().map(|_| ())),
+            ("contains", far.contains("x").map(|_| ())),
+            ("get", far.get("x").map(|_| ())),
+            (
+                "get_sorted",
+                far.get_sorted("x", SortOrder::InputLabel).map(|_| ()),
+            ),
+        ] {
+            match result {
+                Err(Error::Operation { message, .. }) => {
+                    assert!(message.contains("sttable"), "{what} via {how}: {message}");
+                    assert!(message.contains("Far::iter"), "{what} via {how}: {message}");
                 }
-                other => panic!("{name} via {how}: expected an open error, got {other:?}"),
+                other => panic!("{what} via {how}: expected an operation error, got {other:?}"),
             }
         }
     }
+
+    // Only `kSTListFileVersion` (1) is an stlist; a header with nothing
+    // after it has no end marker, so it is truncated rather than empty.
+    let mut bad_version = Vec::new();
+    put_i32(&mut bad_version, STLIST_MAGIC);
+    put_i32(&mut bad_version, 2);
+    put_i32(&mut bad_version, 0);
+    assert_open_rejects("stlist version 2", &bad_version);
+    let mut truncated = Vec::new();
+    put_i32(&mut truncated, STLIST_MAGIC);
+    put_i32(&mut truncated, 1);
+    assert_open_rejects("stlist without an end marker", &truncated);
+
     assert_open_rejects("bad magic", &[0u8; 32]);
     assert_open_rejects("too short", &[0u8; 15]);
 }
@@ -1335,14 +1380,26 @@ fn properties_hash_and_debug() {
     assert!(seen.insert(transducer.properties()));
     let rendered = format!("{:?}", acceptor.properties());
     assert!(rendered.starts_with("Properties("), "{rendered}");
-    assert!(rendered.contains("ACCEPTOR"), "{rendered}");
-    assert!(rendered.contains("ACYCLIC"), "{rendered}");
-    assert!(rendered.contains("NO_EPSILONS"), "{rendered}");
+    assert!(rendered.contains("EXPANDED | MUTABLE"), "{rendered}");
+    assert!(rendered.contains(" | ACCEPTOR | "), "{rendered}");
+    assert!(!rendered.contains("NOT_ACCEPTOR"), "{rendered}");
+    assert!(rendered.contains(" | ACYCLIC | "), "{rendered}");
+    assert!(!rendered.contains("CYCLIC | ACYCLIC"), "{rendered}");
+    assert!(rendered.contains(" | NO_EPSILONS | "), "{rendered}");
+    assert!(rendered.contains("STRING"), "{rendered}");
+    assert!(!rendered.contains("NOT_STRING"), "{rendered}");
     assert!(!rendered.contains("ERROR"), "{rendered}");
     let rendered = format!("{:?}", transducer.properties());
-    assert!(!rendered.contains("ACCEPTOR"), "{rendered}");
-    assert!(rendered.contains("INPUT_LABEL_SORTED"), "{rendered}");
+    assert!(!rendered.contains(" ACCEPTOR"), "{rendered}");
+    assert!(rendered.contains("NOT_ACCEPTOR"), "{rendered}");
+    assert!(rendered.contains(" | INPUT_LABEL_SORTED | "), "{rendered}");
+    assert!(!rendered.contains("NOT_INPUT_LABEL_SORTED"), "{rendered}");
     assert_eq!(acceptor.properties().bits(), acceptor.properties().bits());
+    assert_eq!(format!("{:?}", Properties::EMPTY), "Properties(NONE)");
+    assert_eq!(
+        format!("{:?}", Properties::ERROR | Properties::ACYCLIC),
+        "Properties(ERROR | ACYCLIC)"
+    );
 }
 
 #[test]

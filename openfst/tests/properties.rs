@@ -6,8 +6,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use openfst::{
-    enumerate_paths, n_best, Arcs, Error, Far, Fst, FstView, Label, NBestOptions, NBestSearch,
-    Path, Properties, SortedFst, StateId, SymbolTable, Tr, Weight,
+    enumerate_paths, n_best, ArcMapKind, ArcType, Arcs, ClosureType, ComposeFilter, ComposeOptions,
+    DeterminizeOptions, DeterminizeType, EncodeFlags, EncodeTable, Error, Far, FarIter, FarType,
+    FarWriter, Fst, FstView, Label, MinimizeOptions, NBestOptions, NBestSearch, Path, Properties,
+    PruneOptions, PushOptions, RandArcSelector, RandGenOptions, ReweightType, RmEpsilonOptions,
+    ShortestDistanceOptions, ShortestPathOptions, SortedFst, StateId, SymbolTable,
+    SymbolTableIntoIter, SymbolTableIter, Tr, Weight,
 };
 use proptest::prelude::*;
 use static_assertions::{assert_impl_all, assert_not_impl_any};
@@ -21,8 +25,21 @@ assert_impl_all!(Far: Send, Sync, std::fmt::Debug);
 assert_impl_all!(NBestSearch: Send, std::fmt::Debug);
 assert_not_impl_any!(NBestSearch: Sync);
 assert_impl_all!(Error: std::error::Error, Send, Sync, Eq);
-assert_impl_all!(Properties: Copy, Eq, std::hash::Hash, std::fmt::Debug);
-assert_impl_all!(SymbolTable: Clone, Eq, Default, std::fmt::Debug);
+assert_impl_all!(Properties: Copy, Eq, std::hash::Hash, std::fmt::Debug, Default);
+assert_impl_all!(SymbolTable: Clone, Eq, Default, std::fmt::Debug, Send, Sync);
+assert_impl_all!(
+    SymbolTableIter<'static>: Clone,
+    std::fmt::Debug,
+    ExactSizeIterator,
+    DoubleEndedIterator,
+    std::iter::FusedIterator
+);
+assert_impl_all!(
+    SymbolTableIntoIter: std::fmt::Debug,
+    ExactSizeIterator,
+    DoubleEndedIterator,
+    std::iter::FusedIterator
+);
 assert_impl_all!(
     Arcs: Clone,
     std::fmt::Debug,
@@ -35,6 +52,38 @@ assert_impl_all!(Label: Copy, Eq, Ord, std::hash::Hash, Send, Sync);
 assert_impl_all!(StateId: Copy, Eq, Ord, std::hash::Hash, Send, Sync);
 assert_impl_all!(Weight: Copy, PartialEq, PartialOrd, Send, Sync);
 assert_impl_all!(NBestOptions: Copy, PartialEq, Default, std::fmt::Debug);
+
+// FAR writing and streaming.
+assert_impl_all!(FarWriter: Send, std::fmt::Debug);
+assert_not_impl_any!(FarWriter: Sync);
+assert_impl_all!(FarIter<'static>: Send, std::fmt::Debug, std::iter::FusedIterator);
+assert_impl_all!(FarType: Copy, Eq, std::hash::Hash, std::fmt::Debug, std::fmt::Display);
+assert_impl_all!(ArcType: Copy, Eq, std::hash::Hash, std::fmt::Debug, std::fmt::Display);
+
+// Encoding.
+assert_impl_all!(EncodeTable: Send, std::fmt::Debug);
+assert_not_impl_any!(EncodeTable: Sync);
+assert_impl_all!(EncodeFlags: Copy, Eq, std::hash::Hash, std::fmt::Debug, Send, Sync);
+
+// The Tier-1 enums: plain `Copy` values, hashable, shareable.
+assert_impl_all!(ClosureType: Copy, Eq, std::hash::Hash, std::fmt::Debug, Send, Sync);
+assert_impl_all!(ComposeFilter: Copy, Eq, std::hash::Hash, std::fmt::Debug, Send, Sync);
+assert_impl_all!(DeterminizeType: Copy, Eq, std::hash::Hash, std::fmt::Debug, Send, Sync);
+assert_impl_all!(ReweightType: Copy, Eq, std::hash::Hash, std::fmt::Debug, Send, Sync);
+assert_impl_all!(RandArcSelector: Copy, Eq, std::hash::Hash, std::fmt::Debug, Send, Sync);
+assert_impl_all!(ArcMapKind: Copy, PartialEq, std::fmt::Debug, Send, Sync);
+
+// The Tier-1 option structs: `Copy`, `Default`, comparable. The ones that
+// carry an `f32` delta are `PartialEq` only; the rest are `Eq + Hash`.
+assert_impl_all!(ComposeOptions: Copy, Eq, std::hash::Hash, Default, std::fmt::Debug, Send, Sync);
+assert_impl_all!(RandGenOptions: Copy, Eq, std::hash::Hash, Default, std::fmt::Debug, Send, Sync);
+assert_impl_all!(DeterminizeOptions: Copy, PartialEq, Default, std::fmt::Debug, Send, Sync);
+assert_impl_all!(MinimizeOptions: Copy, PartialEq, Default, std::fmt::Debug, Send, Sync);
+assert_impl_all!(PushOptions: Copy, PartialEq, Default, std::fmt::Debug, Send, Sync);
+assert_impl_all!(ShortestPathOptions: Copy, PartialEq, Default, std::fmt::Debug, Send, Sync);
+assert_impl_all!(ShortestDistanceOptions: Copy, PartialEq, Default, std::fmt::Debug, Send, Sync);
+assert_impl_all!(PruneOptions: Copy, PartialEq, Default, std::fmt::Debug, Send, Sync);
+assert_impl_all!(RmEpsilonOptions: Copy, PartialEq, Default, std::fmt::Debug, Send, Sync);
 
 // --- weights -------------------------------------------------------------------
 

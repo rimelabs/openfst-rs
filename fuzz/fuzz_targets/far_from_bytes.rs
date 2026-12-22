@@ -19,6 +19,20 @@ fuzz_target!(|data: &[u8]| {
     let _ = far.far_type();
     let _ = far.arc_type();
     let _ = far.contains("TOKENIZE_AND_CLASSIFY");
+    // Streaming is the only way through an `stlist`, and a second path
+    // through an `sttable`; an error ends it, so this always terminates.
+    for entry in far.iter() {
+        let Ok((_, fst)) = entry else {
+            break;
+        };
+        let _ = fst.properties();
+        let _ = fst.num_arcs_total();
+        let _ = fst.input_symbols();
+        let _ = fst.output_symbols();
+        if let Some(start) = fst.start() {
+            let _ = fst.arcs(start);
+        }
+    }
     let Ok(names) = far.entry_names() else {
         return;
     };

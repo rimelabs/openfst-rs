@@ -9,6 +9,7 @@
 #include <istream>
 #include <limits>
 #include <mutex>
+#include <sstream>
 #include <stdexcept>
 #include <streambuf>
 #include <string>
@@ -16,23 +17,44 @@
 #include <utility>
 #include <vector>
 
+#include <fst/arc-map.h>
 #include <fst/arcfilter.h>
 #include <fst/arcsort.h>
+#include <fst/closure.h>
 #include <fst/compose.h>
+#include <fst/concat.h>
 #include <fst/connect.h>
 #include <fst/const-fst.h>
 #include <fst/determinize.h>
+#include <fst/difference.h>
 #include <fst/encode.h>
+#include <fst/equal.h>
+#include <fst/equivalent.h>
 #include <fst/extensions/far/stlist.h>
 #include <fst/extensions/far/sttable.h>
+#include <fst/intersect.h>
+#include <fst/invert.h>
+#include <fst/isomorphic.h>
+#include <fst/minimize.h>
+#include <fst/mutable-fst.h>
 #include <fst/project.h>
 #include <fst/properties.h>
 #include <fst/prune.h>
+#include <fst/push.h>
+#include <fst/queue.h>
+#include <fst/randgen.h>
+#include <fst/relabel.h>
+#include <fst/reverse.h>
+#include <fst/reweight.h>
 #include <fst/rmepsilon.h>
 #include <fst/shortest-distance.h>
 #include <fst/shortest-path.h>
+#include <fst/statesort.h>
 #include <fst/symbol-table.h>
+#include <fst/topsort.h>
+#include <fst/union.h>
 #include <fst/util.h>
+#include <fst/verify.h>
 
 #include "src/ffi.rs.h"
 
@@ -41,16 +63,71 @@ namespace openfst_rs {
 using fst::StdArc;
 using fst::TropicalWeight;
 
-// The Rust side mirrors these property bits as literals; keep them honest.
+// The Rust side mirrors every property bit of `fst/properties.h` as a
+// literal; keep them honest.
+static_assert(fst::kExpanded == 0x0000000000000001ULL, "kExpanded changed");
+static_assert(fst::kMutable == 0x0000000000000002ULL, "kMutable changed");
 static_assert(fst::kError == 0x0000000000000004ULL, "kError changed");
 static_assert(fst::kAcceptor == 0x0000000000010000ULL, "kAcceptor changed");
+static_assert(fst::kNotAcceptor == 0x0000000000020000ULL,
+              "kNotAcceptor changed");
+static_assert(fst::kIDeterministic == 0x0000000000040000ULL,
+              "kIDeterministic changed");
+static_assert(fst::kNonIDeterministic == 0x0000000000080000ULL,
+              "kNonIDeterministic changed");
+static_assert(fst::kODeterministic == 0x0000000000100000ULL,
+              "kODeterministic changed");
+static_assert(fst::kNonODeterministic == 0x0000000000200000ULL,
+              "kNonODeterministic changed");
+static_assert(fst::kEpsilons == 0x0000000000400000ULL, "kEpsilons changed");
 static_assert(fst::kNoEpsilons == 0x0000000000800000ULL,
               "kNoEpsilons changed");
+static_assert(fst::kIEpsilons == 0x0000000001000000ULL, "kIEpsilons changed");
+static_assert(fst::kNoIEpsilons == 0x0000000002000000ULL,
+              "kNoIEpsilons changed");
+static_assert(fst::kOEpsilons == 0x0000000004000000ULL, "kOEpsilons changed");
+static_assert(fst::kNoOEpsilons == 0x0000000008000000ULL,
+              "kNoOEpsilons changed");
 static_assert(fst::kILabelSorted == 0x0000000010000000ULL,
               "kILabelSorted changed");
+static_assert(fst::kNotILabelSorted == 0x0000000020000000ULL,
+              "kNotILabelSorted changed");
 static_assert(fst::kOLabelSorted == 0x0000000040000000ULL,
               "kOLabelSorted changed");
+static_assert(fst::kNotOLabelSorted == 0x0000000080000000ULL,
+              "kNotOLabelSorted changed");
+static_assert(fst::kWeighted == 0x0000000100000000ULL, "kWeighted changed");
+static_assert(fst::kUnweighted == 0x0000000200000000ULL,
+              "kUnweighted changed");
+static_assert(fst::kCyclic == 0x0000000400000000ULL, "kCyclic changed");
 static_assert(fst::kAcyclic == 0x0000000800000000ULL, "kAcyclic changed");
+static_assert(fst::kInitialCyclic == 0x0000001000000000ULL,
+              "kInitialCyclic changed");
+static_assert(fst::kInitialAcyclic == 0x0000002000000000ULL,
+              "kInitialAcyclic changed");
+static_assert(fst::kTopSorted == 0x0000004000000000ULL, "kTopSorted changed");
+static_assert(fst::kNotTopSorted == 0x0000008000000000ULL,
+              "kNotTopSorted changed");
+static_assert(fst::kAccessible == 0x0000010000000000ULL,
+              "kAccessible changed");
+static_assert(fst::kNotAccessible == 0x0000020000000000ULL,
+              "kNotAccessible changed");
+static_assert(fst::kCoAccessible == 0x0000040000000000ULL,
+              "kCoAccessible changed");
+static_assert(fst::kNotCoAccessible == 0x0000080000000000ULL,
+              "kNotCoAccessible changed");
+static_assert(fst::kString == 0x0000100000000000ULL, "kString changed");
+static_assert(fst::kNotString == 0x0000200000000000ULL, "kNotString changed");
+static_assert(fst::kWeightedCycles == 0x0000400000000000ULL,
+              "kWeightedCycles changed");
+static_assert(fst::kUnweightedCycles == 0x0000800000000000ULL,
+              "kUnweightedCycles changed");
+static_assert(fst::kFstProperties == 0x0000FFFFFFFF0007ULL,
+              "kFstProperties changed");
+static_assert(fst::kSTTableMagicNumber == 2125656924, "sttable magic changed");
+static_assert(fst::kSTListMagicNumber == 5656924, "stlist magic changed");
+static_assert(fst::kSTTableFileVersion == 1, "sttable version changed");
+static_assert(fst::kSTListFileVersion == 1, "stlist version changed");
 
 namespace {
 
@@ -296,6 +373,18 @@ std::string to_string(rust::Slice<const uint8_t> bytes) {
                      bytes.size());
 }
 
+// The bytes of a `rust::Vec<uint8_t>` as a std::string; an empty vector
+// yields an empty string without touching its data pointer.
+std::string to_string(const rust::Vec<uint8_t> &bytes) {
+  if (bytes.empty()) return std::string();
+  return std::string(reinterpret_cast<const char *>(bytes.data()),
+                     bytes.size());
+}
+
+std::string to_string(rust::Str text) {
+  return std::string(text.data(), text.size());
+}
+
 rust::Vec<Symbol> snapshot(const fst::SymbolTable *table) {
   rust::Vec<Symbol> out;
   if (table == nullptr) return out;
@@ -307,6 +396,65 @@ rust::Vec<Symbol> snapshot(const fst::SymbolTable *table) {
     out.push_back(std::move(symbol));
   }
   return out;
+}
+
+// The whole table as the Rust side holds it: name, next free key, entries.
+SymbolTableData snapshot_table(const fst::SymbolTable &table) {
+  SymbolTableData data;
+  data.name = to_bytes(table.Name());
+  data.available_key = table.AvailableKey();
+  data.symbols = snapshot(&table);
+  return data;
+}
+
+// An OpenFST table rebuilt from a Rust snapshot. `AddSymbol` keeps the
+// first symbol of a duplicated key, as `SymbolTable::Read` does, and advances
+// the next free key past every key added; a next free key beyond that (left
+// behind by a removal on the Rust side) has no setter and is recomputed.
+std::unique_ptr<fst::SymbolTable> to_symbol_table(const SymbolTableData &data,
+                                                  const char *operation) {
+  auto table = std::make_unique<fst::SymbolTable>(to_string(data.name));
+  for (const Symbol &symbol : data.symbols) {
+    if (symbol.label < 0) {
+      fail(std::string(operation) + ": negative label " +
+           std::to_string(symbol.label));
+    }
+    table->AddSymbol(to_string(symbol.name), symbol.label);
+  }
+  return table;
+}
+
+// The whole of `stream`, which must be seekable, as its byte count; leaves
+// the stream at the beginning.
+uint64_t stream_size(std::istream &stream, const std::string &source) {
+  stream.seekg(0, std::ios_base::end);
+  const std::streamoff end = stream.tellg();
+  if (end < 0 || stream.fail()) {
+    fail("cannot determine the size of " + source +
+         " (not a seekable regular file)");
+  }
+  stream.clear();
+  stream.seekg(0, std::ios_base::beg);
+  if (stream.fail()) fail("cannot rewind " + source);
+  return static_cast<uint64_t>(end);
+}
+
+// A file opened for binary reading, or an error naming it.
+std::unique_ptr<std::ifstream> open_for_reading(const std::string &source) {
+  if (source.empty()) fail("path must not be empty");
+  auto file = std::make_unique<std::ifstream>(
+      source, std::ios_base::in | std::ios_base::binary);
+  if (!*file) fail("cannot open " + source);
+  return file;
+}
+
+// A file opened for binary writing (truncated), or an error naming it.
+std::ofstream open_for_writing(const std::string &sink) {
+  if (sink.empty()) fail("path must not be empty");
+  std::ofstream file(sink, std::ios_base::out | std::ios_base::binary |
+                               std::ios_base::trunc);
+  if (!file) fail("cannot create " + sink);
+  return file;
 }
 
 Arc to_arc(const StdArc &arc) {
@@ -640,22 +788,28 @@ void validate_body_bounded(std::istream &stream, uint64_t max_end,
   if (num_arcs > reader.remaining() / kArcBytes) {
     fail("FST body: arc table out of range");
   }
+  reader.skip(num_arcs * kArcBytes);
 }
 
-// One FST read out of an archive entry: exactly one of the two is set.
+// One FST read out of a stream: exactly one of the two is set. `end` is
+// the stream position just after the serialized FST, where the next entry
+// of an archive without an index (`stlist`) starts.
 struct LoadedFst {
   std::unique_ptr<StdVectorFst> vector;
   std::unique_ptr<fst::ConstFst<StdArc>> constant;
+  uint64_t end = 0;
 };
 
-// Reads the FST stored at `fst_start` (just after the entry's key), never
-// reading past `max_end`: header, symbol tables and body are bounds-checked
-// first, then OpenFST's concrete reader for the type runs on the same
-// bytes, and the result is validated.
+// Reads the FST stored at `fst_start` (just after an archive entry's key, or
+// 0 for a standalone file), never reading past `max_end`: header, symbol
+// tables and body are bounds-checked first, then OpenFST's concrete reader
+// for the type runs on the same bytes, and the result is validated. `what`
+// names the source in messages ("FAR entry", "FST file").
 LoadedFst read_fst_bounded(std::istream &stream, uint64_t fst_start,
                            uint64_t max_end, const std::string &key,
-                           CerrCapture &capture) {
-  BoundedReader reader(stream, max_end, "FAR entry");
+                           CerrCapture &capture,
+                           const char *what = "FAR entry") {
+  BoundedReader reader(stream, max_end, what);
   reader.seek(fst_start);
   fst::FstHeader header;
   read_fst_header_bounded(stream, max_end, header, true);
@@ -677,6 +831,8 @@ LoadedFst read_fst_bounded(std::istream &stream, uint64_t fst_start,
     validate_symbol_table_bounded(stream, max_end);
   }
   validate_body_bounded(stream, max_end, header);
+  LoadedFst loaded;
+  loaded.end = reader.position();
   // `FstImpl::ReadHeader` (fst.h) copies `*options.header` instead of
   // reading the header from the stream, then reads the symbol tables and
   // body from the current position, so resume just after the header with
@@ -686,22 +842,92 @@ LoadedFst read_fst_bounded(std::istream &stream, uint64_t fst_start,
   options.header = &header;
   // Never `mmap`: the stream is a file opened by this bridge or memory.
   options.mode = fst::FstReadOptions::READ;
-  LoadedFst loaded;
+  const std::string cannot_read = "cannot read " + std::string(what) + " " + key;
+  const std::string operation = std::string(what) + " read";
   if (header.FstType() == "vector") {
     loaded.vector.reset(StdVectorFst::Read(stream, options));
-    if (loaded.vector == nullptr) {
-      fail("cannot read FAR entry " + key, capture);
-    }
-    validate_fst(*loaded.vector, "FAR entry read", capture);
+    if (loaded.vector == nullptr) fail(cannot_read, capture);
+    validate_fst(*loaded.vector, operation.c_str(), capture);
   } else {
     loaded.constant.reset(fst::ConstFst<StdArc>::Read(stream, options));
-    if (loaded.constant == nullptr) {
-      fail("cannot read FAR entry " + key, capture);
-    }
-    validate_fst(*loaded.constant, "FAR entry read", capture);
+    if (loaded.constant == nullptr) fail(cannot_read, capture);
+    validate_fst(*loaded.constant, operation.c_str(), capture);
   }
-  if (stream.fail()) fail("cannot read FAR entry " + key + ": stream error");
+  if (stream.fail()) fail(cannot_read + ": stream error");
   return loaded;
+}
+
+// The loaded FST as a mutable `VectorFst` handle, copying a `ConstFst`.
+std::unique_ptr<FstHandle> to_vector_handle(LoadedFst loaded,
+                                            CerrCapture &capture) {
+  if (loaded.vector != nullptr) return wrap(std::move(loaded.vector));
+  auto copy = std::make_unique<StdVectorFst>(*loaded.constant);
+  check(*copy, "ConstFst to VectorFst copy", capture);
+  return wrap(std::move(copy));
+}
+
+// The loaded FST as a `ConstFst` handle arc-sorted by input (`by_input`) or
+// output label. A `ConstFst` already sorted that way is used as read,
+// without a copy; anything else is sorted (if needed) and frozen once.
+std::unique_ptr<FstHandle> to_sorted_handle(LoadedFst loaded, bool by_input,
+                                            CerrCapture &capture) {
+  const uint64_t sorted = by_input ? fst::kILabelSorted : fst::kOLabelSorted;
+  if (loaded.constant != nullptr) {
+    if (loaded.constant->Properties(sorted, true) & sorted) {
+      return wrap_const(std::move(loaded.constant));
+    }
+    loaded.vector = std::make_unique<StdVectorFst>(*loaded.constant);
+    loaded.constant.reset();
+    check(*loaded.vector, "ConstFst to VectorFst copy", capture);
+  }
+  StdVectorFst &vector = *loaded.vector;
+  if (!(vector.Properties(sorted, true) & sorted)) {
+    if (by_input) {
+      fst::ArcSort(&vector, fst::ILabelCompare<StdArc>());
+    } else {
+      fst::ArcSort(&vector, fst::OLabelCompare<StdArc>());
+    }
+    check(vector, "arc sort", capture);
+  }
+  auto constant = std::make_unique<fst::ConstFst<StdArc>>(vector);
+  check(*constant, "ConstFst conversion", capture);
+  return wrap_const(std::move(constant));
+}
+
+// A standalone `.fst` file or byte string: one FST from position 0 to the
+// end of the stream.
+LoadedFst read_standalone_fst(std::istream &stream, uint64_t size,
+                              const std::string &source,
+                              CerrCapture &capture) {
+  return read_fst_bounded(stream, 0, size, source, capture, "FST file");
+}
+
+LoadedFst read_fst_from_file(rust::Slice<const uint8_t> path,
+                             CerrCapture &capture) {
+  const std::string source = to_string(path);
+  auto file = open_for_reading(source);
+  const uint64_t size = stream_size(*file, source);
+  return read_standalone_fst(*file, size, source, capture);
+}
+
+LoadedFst read_fst_from_bytes(rust::Slice<const uint8_t> bytes,
+                              CerrCapture &capture) {
+  MemoryStreamBuffer buffer(bytes.data(), bytes.size());
+  std::istream stream(&buffer);
+  return read_standalone_fst(stream, bytes.size(), "<bytes>", capture);
+}
+
+// Serializes `fst` with OpenFST's own writer for its type, refusing an FST
+// in the error state.
+void write_fst(const FstHandle &fst, std::ostream &stream,
+               const std::string &sink, CerrCapture &capture) {
+  check(*fst.fst, "FST write", capture);
+  const fst::FstWriteOptions options(sink);
+  if (!fst.fst->Write(stream, options)) {
+    fail("cannot write FST to " + sink, capture);
+  }
+  stream.flush();
+  if (stream.fail()) fail("cannot write FST to " + sink + ": stream error");
 }
 
 // Parses and bounds-checks the key index of an sttable (layout in
@@ -716,16 +942,7 @@ void index_sttable(std::istream &stream, uint64_t total_size, FarReader &far) {
   }
   BoundedReader reader(stream, total_size, "sttable FAR");
   reader.seek(0);
-  const int32_t magic = reader.read<int32_t>();
-  if (magic != fst::kSTTableMagicNumber) {
-    if (magic == fst::kSTListMagicNumber) {
-      fail("stlist FAR archives are not supported; only sttable archives are "
-           "supported");
-    }
-    if (magic == fst::kFstMagicNumber) {
-      fail("single-FST FAR archives are not supported; only sttable archives "
-           "are supported");
-    }
+  if (reader.read<int32_t>() != fst::kSTTableMagicNumber) {
     fail("not an sttable FAR (bad magic number)");
   }
   if (reader.read<int32_t>() != fst::kSTTableFileVersion) {
@@ -781,6 +998,61 @@ void index_sttable(std::istream &stream, uint64_t total_size, FarReader &far) {
   }
 }
 
+constexpr uint64_t kArchiveHeaderSize = 2 * sizeof(int32_t);
+
+// Checks the header of an stlist (layout in stlist.h: magic, version, then
+// entries of [key, FST] ended by an empty key) of `total_size` bytes. There
+// is no index: only the first entry's key and FST header are looked at
+// now, for the arc type; the entries are walked by `far_iter_next`.
+void index_stlist(std::istream &stream, uint64_t total_size, FarReader &far) {
+  BoundedReader reader(stream, total_size, "stlist FAR");
+  reader.seek(0);
+  if (reader.read<int32_t>() != fst::kSTListMagicNumber) {
+    fail("not an stlist FAR (bad magic number)");
+  }
+  if (reader.read<int32_t>() != fst::kSTListFileVersion) {
+    fail("unsupported stlist version");
+  }
+  far.entries.clear();
+  far.entries_end = total_size;
+  far.far_type = 1;
+  far.arc_type = "standard";
+  // The sentinel (an empty key) may come first: an empty archive.
+  const std::string key = reader.read_string(reader.remaining(), 0);
+  if (key.empty()) return;
+  fst::FstHeader header;
+  read_fst_header_bounded(stream, total_size, header, false);
+  far.arc_type = header.ArcType();
+}
+
+// Parses an archive of `total_size` bytes by its magic number.
+void index_archive(std::istream &stream, uint64_t total_size, FarReader &far) {
+  if (total_size < kArchiveHeaderSize) fail("truncated FAR");
+  BoundedReader reader(stream, total_size, "FAR");
+  reader.seek(0);
+  const int32_t magic = reader.read<int32_t>();
+  if (magic == fst::kSTTableMagicNumber) {
+    index_sttable(stream, total_size, far);
+  } else if (magic == fst::kSTListMagicNumber) {
+    index_stlist(stream, total_size, far);
+  } else if (magic == fst::kFstMagicNumber) {
+    fail("single-FST FAR archives cannot be opened as a FAR; read the file "
+         "with Fst::read_file or Fst::read_bytes instead (only sttable and "
+         "stlist archives can be opened)");
+  } else {
+    fail("not an sttable or stlist FAR (bad magic number)");
+  }
+}
+
+void require_sttable(const FarReader &far, const char *operation) {
+  if (far.far_type != 0) {
+    fail(std::string(operation) +
+         ": random access by key and index listing require an sttable FAR; "
+         "this is an stlist, whose entries can only be streamed in order "
+         "with Far::iter()");
+  }
+}
+
 const std::pair<std::string, int64_t> *find_entry(const FarReader &far,
                                                   rust::Str key) {
   const std::string_view wanted(key.data(), key.size());
@@ -793,54 +1065,221 @@ const std::pair<std::string, int64_t> *find_entry(const FarReader &far,
   return &*entry;
 }
 
-// Reads one entry; null result when the key is absent. Locks the mutex only
-// for a file-backed archive, whose stream has a cursor.
+// Runs `read(stream)` on the archive's bytes: on a fresh memory stream for a
+// bytes-backed archive, or on the file under the mutex (whose stream has a
+// cursor) for a file-backed one. The result is `read`'s.
+template <class Read>
+auto with_stream(const FarReader &far, Read read) -> decltype(read(
+    std::declval<std::istream &>())) {
+  if (far.file == nullptr) {
+    MemoryStreamBuffer buffer(far.bytes.data(), far.bytes.size());
+    std::istream stream(&buffer);
+    return read(stream);
+  }
+  std::lock_guard<std::mutex> lock(far.mutex);
+  // Cleared before as well as after: a failed read leaves fail bits behind.
+  far.file->clear();
+  auto result = read(*far.file);
+  far.file->clear();
+  return result;
+}
+
+// Reads the sttable entry `entry` (a key and the offset of that key).
+LoadedFst read_entry_at(const FarReader &far,
+                        const std::pair<std::string, int64_t> &entry,
+                        CerrCapture &capture) {
+  const uint64_t fst_start = static_cast<uint64_t>(entry.second) +
+                             sizeof(int32_t) + entry.first.size();
+  return with_stream(far, [&](std::istream &stream) {
+    return read_fst_bounded(stream, fst_start, far.entries_end, entry.first,
+                            capture);
+  });
+}
+
+// Reads one sttable entry by key; null result when the key is absent.
 std::unique_ptr<LoadedFst> read_entry(const FarReader &far, rust::Str key,
                                       CerrCapture &capture) {
   const auto *entry = find_entry(far, key);
   if (entry == nullptr) return nullptr;
-  const uint64_t fst_start = static_cast<uint64_t>(entry->second) +
-                             sizeof(int32_t) + entry->first.size();
-  if (far.file == nullptr) {
-    MemoryStreamBuffer buffer(far.bytes.data(), far.bytes.size());
-    std::istream stream(&buffer);
-    return std::make_unique<LoadedFst>(read_fst_bounded(
-        stream, fst_start, far.entries_end, entry->first, capture));
+  return std::make_unique<LoadedFst>(read_entry_at(far, *entry, capture));
+}
+
+// Advances an sttable cursor to its next entry; false once past the last.
+bool next_sttable_entry(const FarReader &far, FarIterState &state,
+                        CerrCapture &capture) {
+  if (state.index >= far.entries.size()) return false;
+  const auto &entry = far.entries[state.index];
+  ++state.index;
+  state.key = entry.first;
+  state.fst = to_vector_handle(read_entry_at(far, entry, capture), capture);
+  return true;
+}
+
+// Advances an stlist cursor to the entry whose key starts at `state.cursor`;
+// false at the sentinel. Keys must not decrease, as `STListWriter` wrote
+// them; a truncated stream (no sentinel) is an error, not an end.
+bool next_stlist_entry(const FarReader &far, FarIterState &state,
+                       CerrCapture &capture) {
+  return with_stream(far, [&](std::istream &stream) {
+    BoundedReader reader(stream, far.entries_end, "stlist FAR entry");
+    reader.seek(state.cursor);
+    const std::string key = reader.read_string(reader.remaining(), 0);
+    if (key.empty()) return false;
+    if (key < state.last_key) fail("corrupt stlist FAR (keys out of order)");
+    const uint64_t fst_start = reader.position();
+    LoadedFst loaded =
+        read_fst_bounded(stream, fst_start, far.entries_end, key, capture);
+    state.cursor = loaded.end;
+    state.last_key = key;
+    state.key = key;
+    state.fst = to_vector_handle(std::move(loaded), capture);
+    return true;
+  });
+}
+
+// Writes the archive trailer once; `writer` accepts nothing afterwards.
+void finish_writer(FarWriter &writer) {
+  if (writer.finished) return;
+  writer.finished = true;
+  if (writer.stlist) {
+    fst::WriteType(writer.stream, std::string());
+  } else {
+    fst::WriteType(writer.stream, writer.positions);
+    fst::WriteType(writer.stream, static_cast<int64_t>(writer.positions.size()));
   }
-  std::lock_guard<std::mutex> lock(far.mutex);
-  far.file->clear();
-  auto loaded = std::make_unique<LoadedFst>(read_fst_bounded(
-      *far.file, fst_start, far.entries_end, entry->first, capture));
-  far.file->clear();
-  return loaded;
+  writer.stream.flush();
+  if (writer.stream.fail()) {
+    fail("FAR write: cannot write the archive trailer");
+  }
 }
 
 // --- shared algorithm pieces -------------------------------------------------------
 
-// `fst::Prune` with its shortest distances computed and checked first, so a
-// lattice with a negative cycle (whose distances never converge) is an
-// error rather than undefined pruning.
-void checked_prune(StdVectorFst &target, float threshold, float delta,
-                   const char *operation, CerrCapture &capture) {
-  check_weight(threshold, operation);
+// Shortest distances of `fst` (to the final states when `reverse`), every
+// one checked to be a semiring member: an FST with a negative cycle, whose
+// distances never converge, is an error rather than a vector of `NaN`s.
+// `first_path` is passed through to OpenFST's options (it stops the
+// computation at the first final state reached, meaningful for the tropical
+// semiring only when every weight is non-negative). The vector may be
+// shorter than the state count: states never reached have no entry.
+std::vector<TropicalWeight> checked_shortest_distance(
+    const fst::Fst<StdArc> &fst, bool reverse, float delta, bool first_path,
+    const char *operation, CerrCapture &capture) {
   check_delta(delta, operation);
-  check(target, operation, capture);
-  if (target.NumStates() == 0 || target.Start() == fst::kNoStateId) return;
+  check(fst, operation, capture);
   std::vector<TropicalWeight> distance;
-  fst::ShortestDistance(target, &distance, /*reverse=*/true, delta);
+  if (!reverse) {
+    fst::AnyArcFilter<StdArc> filter;
+    fst::AutoQueue<int32_t> queue(fst, &distance, filter);
+    const fst::ShortestDistanceOptions<StdArc, fst::AutoQueue<int32_t>,
+                                       fst::AnyArcFilter<StdArc>>
+        options(&queue, filter, fst::kNoStateId, delta, first_path);
+    fst::ShortestDistance(fst, &distance, options);
+  } else {
+    // What `fst::ShortestDistance(fst, &distance, true, delta)` does, with
+    // `first_path` honoured: a tropical arc is its own reverse, so the
+    // reversed FST is a plain `VectorFst<StdArc>` whose state `i + 1` is
+    // state `i` of the input (state 0 is the superinitial state).
+    StdVectorFst reversed;
+    fst::Reverse(fst, &reversed);
+    std::vector<TropicalWeight> reversed_distance;
+    fst::AnyArcFilter<StdArc> filter;
+    fst::AutoQueue<int32_t> queue(reversed, &reversed_distance, filter);
+    const fst::ShortestDistanceOptions<StdArc, fst::AutoQueue<int32_t>,
+                                       fst::AnyArcFilter<StdArc>>
+        options(&queue, filter, fst::kNoStateId, delta, first_path);
+    fst::ShortestDistance(reversed, &reversed_distance, options);
+    if (reversed_distance.size() == 1 && !reversed_distance[0].Member()) {
+      distance.assign(1, TropicalWeight::NoWeight());
+    } else {
+      for (size_t i = 1; i < reversed_distance.size(); ++i) {
+        distance.push_back(reversed_distance[i].Reverse());
+      }
+    }
+  }
   for (const TropicalWeight &weight : distance) {
     if (!weight.Member()) {
       fail(std::string(operation) +
-           ": shortest distance failed: non-member weight (possible negative "
-           "cycle)");
+               ": shortest distance failed: non-member weight (possible "
+               "negative cycle)",
+           capture);
     }
   }
+  return distance;
+}
+
+// `fst::Prune` with its shortest distances computed and checked first, so a
+// lattice with a negative cycle (whose distances never converge) is an
+// error rather than undefined pruning. A `threshold` of +inf (semiring
+// zero) prunes nothing by weight; a `state_threshold` of `kNoStateId`
+// prunes nothing by state count.
+void checked_prune(StdVectorFst &target, float threshold,
+                   int32_t state_threshold, float delta, const char *operation,
+                   CerrCapture &capture) {
+  check_weight(threshold, operation);
+  if (state_threshold < 0 && state_threshold != fst::kNoStateId) {
+    fail(std::string(operation) + ": negative state threshold");
+  }
+  check_delta(delta, operation);
+  check(target, operation, capture);
+  if (target.NumStates() == 0 || target.Start() == fst::kNoStateId) return;
+  std::vector<TropicalWeight> distance = checked_shortest_distance(
+      target, /*reverse=*/true, delta, /*first_path=*/false, operation,
+      capture);
   fst::PruneOptions<StdArc, fst::AnyArcFilter<StdArc>> options;
   options.weight_threshold = TropicalWeight(threshold);
+  options.state_threshold = state_threshold;
   options.distance = &distance;
   options.delta = delta;
   fst::Prune(&target, options);
   check(target, operation, capture);
+}
+
+// Every symbol of `old_table` must be in `new_table`: what
+// `fst::Relabel(fst, new_isymbols, new_osymbols)` would otherwise discover
+// halfway through, after attaching the new table and leaving the FST in the
+// error state.
+void check_relabel_tables(const fst::SymbolTable &old_table,
+                          const fst::SymbolTable &new_table, const char *side) {
+  for (const auto &item : old_table) {
+    if (new_table.Find(item.Symbol()) == fst::kNoLabel) {
+      fail(std::string("relabel: ") + side + " symbol \"" + item.Symbol() +
+           "\" (label " + std::to_string(item.Label()) +
+           ") is missing from the new " + side + " symbol table");
+    }
+  }
+}
+
+fst::ComposeFilter to_compose_filter(uint8_t filter, const char *operation) {
+  switch (filter) {
+    case 0:
+      return fst::AUTO_FILTER;
+    case 1:
+      return fst::SEQUENCE_FILTER;
+    case 2:
+      return fst::ALT_SEQUENCE_FILTER;
+    case 3:
+      return fst::MATCH_FILTER;
+    case 4:
+      return fst::NO_MATCH_FILTER;
+    case 5:
+      return fst::NULL_FILTER;
+    case 6:
+      return fst::TRIVIAL_FILTER;
+    default:
+      fail(std::string(operation) + ": unknown compose filter " +
+           std::to_string(filter));
+  }
+}
+
+// A weight threshold of +inf (semiring zero) means no pruning; anything
+// else must be a member.
+void check_threshold(float weight_threshold, int32_t state_threshold,
+                     const char *operation) {
+  check_weight(weight_threshold, operation);
+  if (state_threshold < 0 && state_threshold != fst::kNoStateId) {
+    fail(std::string(operation) + ": negative state threshold");
+  }
 }
 
 // Depth-first enumeration of every path of an acyclic FST, in arc order,
@@ -907,17 +1346,10 @@ std::unique_ptr<FarReader> far_open(rust::Slice<const uint8_t> path) {
   CerrCapture capture;
   const std::string source = to_string(path);
   if (source.empty()) fail("FAR path must not be empty");
-  auto file = std::make_unique<std::ifstream>(
-      source, std::ios_base::in | std::ios_base::binary);
-  if (!*file) fail("cannot open " + source);
-  file->seekg(0, std::ios_base::end);
-  const std::streamoff end = file->tellg();
-  if (end < 0 || file->fail()) {
-    fail("cannot determine the size of " + source +
-         " (not a seekable regular file)");
-  }
+  auto file = open_for_reading(source);
+  const uint64_t size = stream_size(*file, source);
   auto handle = std::make_unique<FarReader>();
-  index_sttable(*file, static_cast<uint64_t>(end), *handle);
+  index_archive(*file, size, *handle);
   file->clear();
   handle->file = std::move(file);
   return handle;
@@ -929,7 +1361,7 @@ std::unique_ptr<FarReader> far_open_bytes(rust::Slice<const uint8_t> bytes) {
   handle->bytes.assign(bytes.begin(), bytes.end());
   MemoryStreamBuffer buffer(handle->bytes.data(), handle->bytes.size());
   std::istream stream(&buffer);
-  index_sttable(stream, handle->bytes.size(), *handle);
+  index_archive(stream, handle->bytes.size(), *handle);
   return handle;
 }
 
@@ -940,6 +1372,7 @@ rust::String far_arc_type(const FarReader &reader) {
 }
 
 rust::Vec<Bytes> far_entry_names(const FarReader &reader) {
+  require_sttable(reader, "FAR entry names");
   rust::Vec<Bytes> names;
   names.reserve(reader.entries.size());
   for (const auto &entry : reader.entries) {
@@ -951,45 +1384,166 @@ rust::Vec<Bytes> far_entry_names(const FarReader &reader) {
 }
 
 bool far_contains(const FarReader &reader, rust::Str key) {
+  require_sttable(reader, "FAR contains");
   return find_entry(reader, key) != nullptr;
 }
 
 std::unique_ptr<FstHandle> far_get(const FarReader &reader, rust::Str key) {
   CerrCapture capture;
+  require_sttable(reader, "FAR read");
   auto loaded = read_entry(reader, key, capture);
   if (loaded == nullptr) return nullptr;
-  if (loaded->vector != nullptr) return wrap(std::move(loaded->vector));
-  auto copy = std::make_unique<StdVectorFst>(*loaded->constant);
-  check(*copy, "FAR entry copy", capture);
-  return wrap(std::move(copy));
+  return to_vector_handle(std::move(*loaded), capture);
 }
 
 std::unique_ptr<FstHandle> far_get_sorted(const FarReader &reader,
                                           rust::Str key, bool by_input) {
   CerrCapture capture;
+  require_sttable(reader, "FAR read");
   auto loaded = read_entry(reader, key, capture);
   if (loaded == nullptr) return nullptr;
-  const uint64_t sorted = by_input ? fst::kILabelSorted : fst::kOLabelSorted;
-  if (loaded->constant != nullptr) {
-    if (loaded->constant->Properties(sorted, true) & sorted) {
-      return wrap_const(std::move(loaded->constant));
-    }
-    loaded->vector = std::make_unique<StdVectorFst>(*loaded->constant);
-    loaded->constant.reset();
-    check(*loaded->vector, "FAR entry copy", capture);
+  return to_sorted_handle(std::move(*loaded), by_input, capture);
+}
+
+std::unique_ptr<FarIterState> far_iter_new(const FarReader &reader) {
+  auto state = std::make_unique<FarIterState>();
+  state->far = &reader;
+  state->cursor = kArchiveHeaderSize;
+  return state;
+}
+
+bool far_iter_next(FarIterState &state) {
+  CerrCapture capture;
+  state.fst.reset();
+  state.key.clear();
+  if (state.done) return false;
+  const FarReader &far = *state.far;
+  try {
+    const bool advanced = far.far_type == 0
+                              ? next_sttable_entry(far, state, capture)
+                              : next_stlist_entry(far, state, capture);
+    if (!advanced) state.done = true;
+    return advanced;
+  } catch (...) {
+    // Nothing after a corrupt entry can be trusted: the cursor stays put and
+    // every later call reports the end.
+    state.done = true;
+    state.fst.reset();
+    throw;
   }
-  StdVectorFst &vector = *loaded->vector;
-  if (!(vector.Properties(sorted, true) & sorted)) {
-    if (by_input) {
-      fst::ArcSort(&vector, fst::ILabelCompare<StdArc>());
-    } else {
-      fst::ArcSort(&vector, fst::OLabelCompare<StdArc>());
-    }
-    check(vector, "arc sort", capture);
+}
+
+rust::Vec<uint8_t> far_iter_key(const FarIterState &state) {
+  return to_bytes(state.key);
+}
+
+std::unique_ptr<FstHandle> far_iter_take_fst(FarIterState &state) {
+  if (state.fst == nullptr) fail("FAR iteration: no current entry");
+  return std::move(state.fst);
+}
+
+FarWriter::~FarWriter() {
+  try {
+    finish_writer(*this);
+  } catch (...) {
+    // A destructor cannot report the failure; the Rust side finishes
+    // explicitly to see it.
   }
-  auto constant = std::make_unique<fst::ConstFst<StdArc>>(vector);
-  check(*constant, "ConstFst conversion", capture);
-  return wrap_const(std::move(constant));
+}
+
+std::unique_ptr<FarWriter> far_writer_create(rust::Slice<const uint8_t> path,
+                                             bool stlist) {
+  CerrCapture capture;
+  const std::string sink = to_string(path);
+  if (sink.empty()) fail("FAR path must not be empty");
+  auto writer = std::make_unique<FarWriter>();
+  writer->stlist = stlist;
+  // Marked finished until the header is down, so that a failure here does
+  // not make the destructor append a trailer to a stream that never opened.
+  writer->finished = true;
+  writer->stream = open_for_writing(sink);
+  fst::WriteType(writer->stream,
+                 stlist ? fst::kSTListMagicNumber : fst::kSTTableMagicNumber);
+  fst::WriteType(writer->stream,
+                 stlist ? fst::kSTListFileVersion : fst::kSTTableFileVersion);
+  if (writer->stream.fail()) fail("cannot write the FAR header to " + sink);
+  writer->finished = false;
+  return writer;
+}
+
+void far_writer_add(FarWriter &writer, rust::Str key, const FstHandle &fst) {
+  CerrCapture capture;
+  if (writer.finished) fail("FAR write: the archive is already finished");
+  const std::string name = to_string(key);
+  if (name.empty()) fail("FAR write: key must not be empty");
+  if (writer.has_entries) {
+    if (writer.stlist ? name < writer.last_key : name <= writer.last_key) {
+      fail("FAR write: key \"" + name + "\" is out of order after \"" +
+           writer.last_key + "\" (keys must be " +
+           (writer.stlist ? "non-decreasing" : "strictly ascending") + ")");
+    }
+  }
+  check(*fst.fst, "FAR write", capture);
+  const std::streamoff position = writer.stream.tellp();
+  if (position < 0 || writer.stream.fail()) {
+    fail("FAR write: cannot determine the archive position");
+  }
+  fst::WriteType(writer.stream, name);
+  const fst::FstWriteOptions options(name);
+  if (!fst.fst->Write(writer.stream, options)) {
+    fail("FAR write: cannot write entry \"" + name + "\"", capture);
+  }
+  if (writer.stream.fail()) {
+    fail("FAR write: cannot write entry \"" + name + "\": stream error");
+  }
+  if (!writer.stlist) writer.positions.push_back(position);
+  writer.last_key = name;
+  writer.has_entries = true;
+}
+
+void far_writer_finish(FarWriter &writer) {
+  CerrCapture capture;
+  finish_writer(writer);
+}
+
+// --- standalone FST files --------------------------------------------------------
+
+std::unique_ptr<FstHandle> fst_read_file(rust::Slice<const uint8_t> path) {
+  CerrCapture capture;
+  return to_vector_handle(read_fst_from_file(path, capture), capture);
+}
+
+std::unique_ptr<FstHandle> fst_read_bytes(rust::Slice<const uint8_t> bytes) {
+  CerrCapture capture;
+  return to_vector_handle(read_fst_from_bytes(bytes, capture), capture);
+}
+
+std::unique_ptr<FstHandle> fst_read_file_sorted(rust::Slice<const uint8_t> path,
+                                                bool by_input) {
+  CerrCapture capture;
+  return to_sorted_handle(read_fst_from_file(path, capture), by_input,
+                          capture);
+}
+
+std::unique_ptr<FstHandle> fst_read_bytes_sorted(
+    rust::Slice<const uint8_t> bytes, bool by_input) {
+  CerrCapture capture;
+  return to_sorted_handle(read_fst_from_bytes(bytes, capture), by_input,
+                          capture);
+}
+
+void fst_write_file(const FstHandle &fst, rust::Slice<const uint8_t> path) {
+  CerrCapture capture;
+  const std::string sink = to_string(path);
+  std::ofstream file = open_for_writing(sink);
+  write_fst(fst, file, sink, capture);
+}
+
+rust::Vec<uint8_t> fst_write_bytes(const FstHandle &fst) {
+  CerrCapture capture;
+  std::ostringstream stream(std::ios_base::out | std::ios_base::binary);
+  write_fst(fst, stream, "<bytes>", capture);
+  return to_bytes(stream.str());
 }
 
 // --- FST construction and inspection ----------------------------------------
@@ -1096,6 +1650,37 @@ rust::Vec<Symbol> fst_output_symbols(const FstHandle &fst) {
   return snapshot(fst.fst->OutputSymbols());
 }
 
+SymbolTableData fst_input_symbol_table(const FstHandle &fst) {
+  const fst::SymbolTable *table = fst.fst->InputSymbols();
+  if (table == nullptr) fail("input symbols: the FST has no input symbol table");
+  return snapshot_table(*table);
+}
+
+SymbolTableData fst_output_symbol_table(const FstHandle &fst) {
+  const fst::SymbolTable *table = fst.fst->OutputSymbols();
+  if (table == nullptr) {
+    fail("output symbols: the FST has no output symbol table");
+  }
+  return snapshot_table(*table);
+}
+
+bool fst_verify(const FstHandle &fst) {
+  CerrCapture capture;
+  // `Verify` logs what is wrong; the diagnostic is dropped with the capture
+  // since the verdict is the result.
+  return fst::Verify(*fst.fst);
+}
+
+size_t fst_num_input_epsilons(const FstHandle &fst, int32_t state) {
+  check_state(fst, state, "input epsilon count");
+  return fst.fst->NumInputEpsilons(state);
+}
+
+size_t fst_num_output_epsilons(const FstHandle &fst, int32_t state) {
+  check_state(fst, state, "output epsilon count");
+  return fst.fst->NumOutputEpsilons(state);
+}
+
 // --- mutation ---------------------------------------------------------------
 
 int32_t fst_add_state(FstHandle &fst) {
@@ -1104,6 +1689,116 @@ int32_t fst_add_state(FstHandle &fst) {
     fail("add state: state count would exceed the 32-bit limit");
   }
   return target.AddState();
+}
+
+void fst_add_states(FstHandle &fst, size_t count) {
+  StdVectorFst &target = mutable_fst(fst, "add states");
+  const uint64_t limit = static_cast<uint64_t>(std::numeric_limits<int32_t>::max());
+  if (count > limit || static_cast<uint64_t>(target.NumStates()) > limit - count) {
+    fail("add states: state count would exceed the 32-bit limit");
+  }
+  target.AddStates(count);
+}
+
+void fst_delete_states(FstHandle &fst, rust::Slice<const int32_t> states) {
+  CerrCapture capture;
+  StdVectorFst &target = mutable_fst(fst, "delete states");
+  std::vector<int32_t> ids;
+  ids.reserve(states.size());
+  for (const int32_t state : states) {
+    check_state(fst, state, "delete states");
+    ids.push_back(state);
+  }
+  target.DeleteStates(ids);
+  check(target, "delete states", capture);
+}
+
+void fst_delete_all_states(FstHandle &fst) {
+  CerrCapture capture;
+  StdVectorFst &target = mutable_fst(fst, "delete all states");
+  target.DeleteStates();
+  check(target, "delete all states", capture);
+}
+
+void fst_delete_arcs(FstHandle &fst, int32_t state) {
+  CerrCapture capture;
+  check_state(fst, state, "delete arcs");
+  StdVectorFst &target = mutable_fst(fst, "delete arcs");
+  target.DeleteArcs(state);
+  check(target, "delete arcs", capture);
+}
+
+void fst_delete_arcs_count(FstHandle &fst, int32_t state, size_t count) {
+  CerrCapture capture;
+  check_state(fst, state, "delete arcs");
+  StdVectorFst &target = mutable_fst(fst, "delete arcs");
+  if (count > target.NumArcs(state)) {
+    fail("delete arcs: state " + std::to_string(state) + " has only " +
+         std::to_string(target.NumArcs(state)) + " arcs, not " +
+         std::to_string(count));
+  }
+  target.DeleteArcs(state, count);
+  check(target, "delete arcs", capture);
+}
+
+void fst_reserve_states(FstHandle &fst, size_t count) {
+  StdVectorFst &target = mutable_fst(fst, "reserve states");
+  if (count > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
+    fail("reserve states: count exceeds the 32-bit limit");
+  }
+  target.ReserveStates(count);
+}
+
+void fst_reserve_arcs(FstHandle &fst, int32_t state, size_t count) {
+  check_state(fst, state, "reserve arcs");
+  StdVectorFst &target = mutable_fst(fst, "reserve arcs");
+  if (count > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
+    fail("reserve arcs: count exceeds the 32-bit limit");
+  }
+  target.ReserveArcs(state, count);
+}
+
+void fst_set_arc(FstHandle &fst, int32_t state, size_t index, Arc arc) {
+  CerrCapture capture;
+  check_state(fst, state, "set arc");
+  check_state(fst, arc.nextstate, "set arc (next state)");
+  if (arc.ilabel < 0 || arc.olabel < 0) fail("set arc: negative label");
+  check_weight(arc.weight, "set arc");
+  StdVectorFst &target = mutable_fst(fst, "set arc");
+  if (index >= target.NumArcs(state)) {
+    fail("set arc: arc index " + std::to_string(index) +
+         " out of range for state " + std::to_string(state) + " with " +
+         std::to_string(target.NumArcs(state)) + " arcs");
+  }
+  fst::MutableArcIterator<StdVectorFst> arcs(&target, state);
+  arcs.Seek(index);
+  arcs.SetValue(StdArc(arc.ilabel, arc.olabel, TropicalWeight(arc.weight),
+                       arc.nextstate));
+  check(target, "set arc", capture);
+}
+
+void fst_set_input_symbols(FstHandle &fst, const SymbolTableData &table) {
+  CerrCapture capture;
+  StdVectorFst &target = mutable_fst(fst, "set input symbols");
+  auto symbols = to_symbol_table(table, "set input symbols");
+  target.SetInputSymbols(symbols.get());
+  check(target, "set input symbols", capture);
+}
+
+void fst_set_output_symbols(FstHandle &fst, const SymbolTableData &table) {
+  CerrCapture capture;
+  StdVectorFst &target = mutable_fst(fst, "set output symbols");
+  auto symbols = to_symbol_table(table, "set output symbols");
+  target.SetOutputSymbols(symbols.get());
+  check(target, "set output symbols", capture);
+}
+
+void fst_clear_input_symbols(FstHandle &fst) {
+  mutable_fst(fst, "set input symbols").SetInputSymbols(nullptr);
+}
+
+void fst_clear_output_symbols(FstHandle &fst) {
+  mutable_fst(fst, "set output symbols").SetOutputSymbols(nullptr);
 }
 
 void fst_set_start(FstHandle &fst, int32_t state) {
@@ -1148,7 +1843,8 @@ void fst_rm_epsilon(FstHandle &fst) {
 void fst_prune(FstHandle &fst, float threshold) {
   CerrCapture capture;
   auto &target = mutable_fst(fst, "prune");
-  checked_prune(target, threshold, fst::kDelta, "prune", capture);
+  checked_prune(target, threshold, fst::kNoStateId, fst::kDelta, "prune",
+                capture);
 }
 
 void fst_project(FstHandle &fst, bool output) {
@@ -1210,7 +1906,8 @@ std::unique_ptr<NBestSearch> n_best_search(const FstHandle &lattice,
   auto search = std::make_unique<NBestSearch>();
   StdVectorFst work(*lattice.fst);
   if (prune_threshold < std::numeric_limits<float>::infinity()) {
-    checked_prune(work, prune_threshold, delta, "n-best prune", capture);
+    checked_prune(work, prune_threshold, fst::kNoStateId, delta,
+                  "n-best prune", capture);
   }
   fst::RmEpsilon(&work);
   check(work, "n-best epsilon removal", capture);
@@ -1314,6 +2011,591 @@ bool n_best_state_cap_exceeded(const NBestSearch &search) {
 
 int32_t n_best_determinized_states(const NBestSearch &search) {
   return search.determinized_states;
+}
+
+// --- rational operations -----------------------------------------------------------
+
+void fst_union(FstHandle &fst, const FstHandle &other) {
+  CerrCapture capture;
+  auto &target = mutable_fst(fst, "union");
+  check(target, "union", capture);
+  check(*other.fst, "union", capture);
+  fst::Union(&target, *other.fst);
+  check(target, "union", capture);
+}
+
+void fst_concat(FstHandle &fst, const FstHandle &other) {
+  CerrCapture capture;
+  auto &target = mutable_fst(fst, "concat");
+  check(target, "concat", capture);
+  check(*other.fst, "concat", capture);
+  fst::Concat(&target, *other.fst);
+  check(target, "concat", capture);
+}
+
+void fst_closure(FstHandle &fst, bool plus) {
+  CerrCapture capture;
+  auto &target = mutable_fst(fst, "closure");
+  check(target, "closure", capture);
+  fst::Closure(&target, plus ? fst::CLOSURE_PLUS : fst::CLOSURE_STAR);
+  check(target, "closure", capture);
+}
+
+std::unique_ptr<FstHandle> reverse(const FstHandle &fst) {
+  CerrCapture capture;
+  check(*fst.fst, "reverse", capture);
+  auto out = std::make_unique<StdVectorFst>();
+  fst::Reverse(*fst.fst, out.get());
+  check(*out, "reverse", capture);
+  return wrap(std::move(out));
+}
+
+// --- composition and set operations ---------------------------------------------
+
+std::unique_ptr<FstHandle> compose_with_options(const FstHandle &left,
+                                                const FstHandle &right,
+                                                bool connect, uint8_t filter) {
+  CerrCapture capture;
+  const fst::ComposeOptions options(connect,
+                                    to_compose_filter(filter, "compose"));
+  check(*left.fst, "compose", capture);
+  check(*right.fst, "compose", capture);
+  auto out = std::make_unique<StdVectorFst>();
+  fst::Compose(*left.fst, *right.fst, out.get(), options);
+  check(*out, "compose", capture);
+  return wrap(std::move(out));
+}
+
+std::unique_ptr<FstHandle> intersect(const FstHandle &left,
+                                     const FstHandle &right, bool connect,
+                                     uint8_t filter) {
+  CerrCapture capture;
+  const fst::IntersectOptions options(connect,
+                                      to_compose_filter(filter, "intersect"));
+  check(*left.fst, "intersect", capture);
+  check(*right.fst, "intersect", capture);
+  auto out = std::make_unique<StdVectorFst>();
+  fst::Intersect(*left.fst, *right.fst, out.get(), options);
+  check(*out, "intersect", capture);
+  return wrap(std::move(out));
+}
+
+std::unique_ptr<FstHandle> difference(const FstHandle &left,
+                                      const FstHandle &right, bool connect,
+                                      uint8_t filter) {
+  CerrCapture capture;
+  const fst::DifferenceOptions options(
+      connect, to_compose_filter(filter, "difference"));
+  check(*left.fst, "difference", capture);
+  check(*right.fst, "difference", capture);
+  auto out = std::make_unique<StdVectorFst>();
+  fst::Difference(*left.fst, *right.fst, out.get(), options);
+  check(*out, "difference", capture);
+  return wrap(std::move(out));
+}
+
+// --- optimization and equivalence --------------------------------------------------
+
+std::unique_ptr<FstHandle> determinize(const FstHandle &fst, float delta,
+                                       float weight_threshold,
+                                       int32_t state_threshold,
+                                       int32_t subsequential_label,
+                                       uint8_t determinize_type,
+                                       bool increment_subsequential_label) {
+  CerrCapture capture;
+  check_delta(delta, "determinize");
+  check_threshold(weight_threshold, state_threshold, "determinize");
+  if (subsequential_label < 0) {
+    fail("determinize: negative subsequential label");
+  }
+  fst::DeterminizeType type = fst::DETERMINIZE_FUNCTIONAL;
+  switch (determinize_type) {
+    case 0:
+      type = fst::DETERMINIZE_FUNCTIONAL;
+      break;
+    case 1:
+      type = fst::DETERMINIZE_NONFUNCTIONAL;
+      break;
+    case 2:
+      type = fst::DETERMINIZE_DISAMBIGUATE;
+      break;
+    default:
+      fail("determinize: unknown determinize type " +
+           std::to_string(determinize_type));
+  }
+  check(*fst.fst, "determinize", capture);
+  const bool pruning = weight_threshold < std::numeric_limits<float>::infinity() ||
+                       state_threshold != fst::kNoStateId;
+  if (pruning && fst.fst->Start() != fst::kNoStateId) {
+    // `fst::Determinize` prunes with the input's shortest distances; a
+    // negative cycle makes them non-members and the pruning undefined.
+    (void)checked_shortest_distance(*fst.fst, /*reverse=*/true, delta,
+                                    /*first_path=*/false, "determinize",
+                                    capture);
+  }
+  const fst::DeterminizeOptions<StdArc> options(
+      delta, TropicalWeight(weight_threshold), state_threshold,
+      subsequential_label, type, increment_subsequential_label);
+  auto out = std::make_unique<StdVectorFst>();
+  fst::Determinize(*fst.fst, out.get(), options);
+  validate_fst(*out, "determinize", capture);
+  return wrap(std::move(out));
+}
+
+void fst_minimize(FstHandle &fst, float delta, bool allow_nondet) {
+  CerrCapture capture;
+  check_delta(delta, "minimize");
+  auto &target = mutable_fst(fst, "minimize");
+  check(target, "minimize", capture);
+  fst::Minimize<StdArc>(&target, nullptr, delta, allow_nondet);
+  validate_fst(target, "minimize", capture);
+}
+
+std::unique_ptr<FstHandle> push(const FstHandle &fst, uint8_t push_flags,
+                                bool to_final, float delta) {
+  CerrCapture capture;
+  check_delta(delta, "push");
+  if (push_flags & ~(fst::kPushWeights | fst::kPushLabels |
+                     fst::kPushRemoveTotalWeight |
+                     fst::kPushRemoveCommonAffix)) {
+    fail("push: unknown push flags " + std::to_string(push_flags));
+  }
+  check(*fst.fst, "push", capture);
+  if ((push_flags & fst::kPushWeights) && !(push_flags & fst::kPushLabels) &&
+      fst.fst->Start() != fst::kNoStateId) {
+    // Weight pushing reweights by the shortest distances; a negative cycle
+    // makes them non-members, which `fst::Push` does not report.
+    (void)checked_shortest_distance(*fst.fst, /*reverse=*/!to_final, delta,
+                                    /*first_path=*/false, "push", capture);
+  }
+  auto out = std::make_unique<StdVectorFst>();
+  if (to_final) {
+    fst::Push<StdArc, fst::REWEIGHT_TO_FINAL>(*fst.fst, out.get(), push_flags,
+                                              delta);
+  } else {
+    fst::Push<StdArc, fst::REWEIGHT_TO_INITIAL>(*fst.fst, out.get(),
+                                                push_flags, delta);
+  }
+  validate_fst(*out, "push", capture);
+  return wrap(std::move(out));
+}
+
+bool equivalent(const FstHandle &left, const FstHandle &right, float delta) {
+  CerrCapture capture;
+  check_delta(delta, "equivalent");
+  check(*left.fst, "equivalent", capture);
+  check(*right.fst, "equivalent", capture);
+  bool error = false;
+  const bool result = fst::Equivalent(*left.fst, *right.fst, delta, &error);
+  if (error) {
+    fail("equivalent: cannot decide (the inputs must be epsilon-free "
+         "deterministic acceptors with compatible symbol tables)",
+         capture);
+  }
+  check(*left.fst, "equivalent", capture);
+  check(*right.fst, "equivalent", capture);
+  return result;
+}
+
+bool isomorphic(const FstHandle &left, const FstHandle &right, float delta) {
+  CerrCapture capture;
+  check_delta(delta, "isomorphic");
+  check(*left.fst, "isomorphic", capture);
+  check(*right.fst, "isomorphic", capture);
+  // `fst::Isomorphic` folds its error flag into a `false` verdict; the
+  // class behind it (public in `isomorphic.h`) keeps the two apart.
+  fst::internal::Isomorphism<StdArc> isomorphism(*left.fst, *right.fst, delta);
+  const bool result = isomorphism.IsIsomorphic();
+  if (isomorphism.Error()) {
+    fail("isomorphic: cannot decide (the inputs must be deterministic when "
+         "viewed as unweighted automata)",
+         capture);
+  }
+  return result;
+}
+
+bool equal(const FstHandle &left, const FstHandle &right, float delta) {
+  CerrCapture capture;
+  check_delta(delta, "equal");
+  check(*left.fst, "equal", capture);
+  check(*right.fst, "equal", capture);
+  return fst::Equal(*left.fst, *right.fst, delta);
+}
+
+// --- transformation and mapping ---------------------------------------------------
+
+void fst_invert(FstHandle &fst) {
+  CerrCapture capture;
+  auto &target = mutable_fst(fst, "invert");
+  check(target, "invert", capture);
+  fst::Invert(&target);
+  check(target, "invert", capture);
+}
+
+bool fst_top_sort(FstHandle &fst) {
+  CerrCapture capture;
+  auto &target = mutable_fst(fst, "top sort");
+  check(target, "top sort", capture);
+  const bool acyclic = fst::TopSort(&target);
+  check(target, "top sort", capture);
+  return acyclic;
+}
+
+void fst_state_sort(FstHandle &fst, rust::Slice<const int32_t> order) {
+  CerrCapture capture;
+  auto &target = mutable_fst(fst, "state sort");
+  check(target, "state sort", capture);
+  const int32_t num_states = target.NumStates();
+  if (order.size() != static_cast<size_t>(num_states)) {
+    fail("state sort: order has " + std::to_string(order.size()) +
+         " entries for " + std::to_string(num_states) + " states");
+  }
+  // `fst::StateSort` indexes with the order's entries unchecked: it must be
+  // a permutation of the state ids.
+  std::vector<bool> seen(order.size(), false);
+  for (const int32_t state : order) {
+    if (state < 0 || state >= num_states) {
+      fail("state sort: order entry " + std::to_string(state) +
+           " is not a state");
+    }
+    if (seen[static_cast<size_t>(state)]) {
+      fail("state sort: state " + std::to_string(state) +
+           " appears twice in the order");
+    }
+    seen[static_cast<size_t>(state)] = true;
+  }
+  fst::StateSort(&target, std::vector<int32_t>(order.begin(), order.end()));
+  check(target, "state sort", capture);
+}
+
+void fst_relabel(FstHandle &fst, rust::Slice<const LabelPair> input_pairs,
+                 rust::Slice<const LabelPair> output_pairs) {
+  CerrCapture capture;
+  auto &target = mutable_fst(fst, "relabel");
+  check(target, "relabel", capture);
+  const auto convert = [](rust::Slice<const LabelPair> pairs, const char *side) {
+    std::vector<std::pair<int32_t, int32_t>> out;
+    out.reserve(pairs.size());
+    for (const LabelPair &pair : pairs) {
+      if (pair.from < 0 || pair.to < 0) {
+        fail(std::string("relabel: negative ") + side + " label in pair (" +
+             std::to_string(pair.from) + ", " + std::to_string(pair.to) + ")");
+      }
+      out.emplace_back(pair.from, pair.to);
+    }
+    return out;
+  };
+  const auto ipairs = convert(input_pairs, "input");
+  const auto opairs = convert(output_pairs, "output");
+  fst::Relabel(&target, ipairs, opairs);
+  check(target, "relabel", capture);
+}
+
+void fst_relabel_with_tables(FstHandle &fst, bool has_new_input,
+                             const SymbolTableData &new_input,
+                             bool has_new_output,
+                             const SymbolTableData &new_output) {
+  CerrCapture capture;
+  auto &target = mutable_fst(fst, "relabel");
+  check(target, "relabel", capture);
+  std::unique_ptr<fst::SymbolTable> new_isymbols;
+  std::unique_ptr<fst::SymbolTable> new_osymbols;
+  if (has_new_input) {
+    new_isymbols = to_symbol_table(new_input, "relabel");
+    if (target.InputSymbols() != nullptr) {
+      check_relabel_tables(*target.InputSymbols(), *new_isymbols, "input");
+    }
+  }
+  if (has_new_output) {
+    new_osymbols = to_symbol_table(new_output, "relabel");
+    if (target.OutputSymbols() != nullptr) {
+      check_relabel_tables(*target.OutputSymbols(), *new_osymbols, "output");
+    }
+  }
+  // `Relabel(fst, new_isymbols, new_osymbols)` (relabel.h): the FST's own
+  // tables are the old ones, and a side without one, or given no new
+  // table, is left alone.
+  fst::Relabel(&target, new_isymbols.get(), new_osymbols.get());
+  check(target, "relabel", capture);
+}
+
+std::unique_ptr<EncodeTable> fst_encode(FstHandle &fst, uint8_t encode_flags) {
+  CerrCapture capture;
+  if (encode_flags == 0 || (encode_flags & ~fst::kEncodeFlags)) {
+    fail("encode: flags must be some of labels and weights");
+  }
+  auto &target = mutable_fst(fst, "encode");
+  check(target, "encode", capture);
+  auto table = std::make_unique<EncodeTable>();
+  table->mapper = std::make_unique<fst::EncodeMapper<StdArc>>(
+      encode_flags, fst::EncodeType::ENCODE);
+  fst::Encode(&target, table->mapper.get());
+  check(target, "encode", capture);
+  return table;
+}
+
+void fst_decode(FstHandle &fst, const EncodeTable &table) {
+  CerrCapture capture;
+  auto &target = mutable_fst(fst, "decode");
+  check(target, "decode", capture);
+  if (table.mapper == nullptr) fail("decode: empty encode table");
+  fst::Decode(&target, *table.mapper);
+  validate_fst(target, "decode", capture);
+}
+
+uint8_t encode_table_flags(const EncodeTable &table) {
+  return table.mapper == nullptr ? 0 : table.mapper->Flags();
+}
+
+void fst_arc_map(FstHandle &fst, uint8_t kind, float value) {
+  CerrCapture capture;
+  auto &target = mutable_fst(fst, "arc map");
+  check(target, "arc map", capture);
+  switch (kind) {
+    case 0:
+      fst::ArcMap(&target, fst::IdentityArcMapper<StdArc>());
+      break;
+    case 1:
+      fst::ArcMap(&target, fst::InvertWeightMapper<StdArc>());
+      break;
+    case 2:
+      check_weight(value, "arc map (plus)");
+      fst::ArcMap(&target, fst::PlusMapper<StdArc>(TropicalWeight(value)));
+      break;
+    case 3:
+      check_weight(value, "arc map (times)");
+      fst::ArcMap(&target, fst::TimesMapper<StdArc>(TropicalWeight(value)));
+      break;
+    case 4:
+      if (!std::isfinite(value)) fail("arc map (power): power must be finite");
+      fst::ArcMap(&target, fst::PowerMapper<StdArc>(value));
+      break;
+    case 5:
+      check_delta(value, "arc map (quantize)");
+      fst::ArcMap(&target, fst::QuantizeMapper<StdArc>(value));
+      break;
+    case 6:
+      fst::ArcMap(&target, fst::RmWeightMapper<StdArc>());
+      break;
+    case 7:
+      fst::ArcMap(&target, fst::SuperFinalMapper<StdArc>());
+      break;
+    default:
+      fail("arc map: unknown mapper kind " + std::to_string(kind));
+  }
+  // The mappers compute weights: a non-member result (a power that
+  // overflows, say) is caught here rather than in the next algorithm.
+  validate_fst(target, "arc map", capture);
+}
+
+// --- search and sampling -------------------------------------------------------------
+
+std::unique_ptr<FstHandle> shortest_path_with_options(
+    const FstHandle &fst, int32_t n, bool unique, float delta,
+    float weight_threshold, int32_t state_threshold, bool first_path) {
+  CerrCapture capture;
+  if (n < 0) fail("shortest path: negative path count");
+  check_delta(delta, "shortest path");
+  check_threshold(weight_threshold, state_threshold, "shortest path");
+  check(*fst.fst, "shortest path", capture);
+  auto out = std::make_unique<StdVectorFst>();
+  fst::ShortestPath(*fst.fst, out.get(), n, unique, first_path,
+                    TropicalWeight(weight_threshold), state_threshold, delta);
+  validate_fst(*out, "shortest path", capture);
+  return wrap(std::move(out));
+}
+
+rust::Vec<float> shortest_distance(const FstHandle &fst, bool reverse,
+                                   float delta, bool first_path) {
+  CerrCapture capture;
+  check_delta(delta, "shortest distance");
+  rust::Vec<float> out;
+  const int32_t num_states = fst.fst->NumStates();
+  out.reserve(static_cast<size_t>(num_states));
+  if (fst.fst->Start() != fst::kNoStateId) {
+    const std::vector<TropicalWeight> distance = checked_shortest_distance(
+        *fst.fst, reverse, delta, first_path, "shortest distance", capture);
+    for (const TropicalWeight &weight : distance) out.push_back(weight.Value());
+  }
+  // States the computation never reached have no entry: they are at the
+  // semiring zero.
+  while (out.size() < static_cast<size_t>(num_states)) {
+    out.push_back(TropicalWeight::Zero().Value());
+  }
+  return out;
+}
+
+void fst_prune_with(FstHandle &fst, float weight_threshold,
+                    int32_t state_threshold, float delta) {
+  CerrCapture capture;
+  auto &target = mutable_fst(fst, "prune");
+  checked_prune(target, weight_threshold, state_threshold, delta, "prune",
+                capture);
+}
+
+void fst_rm_epsilon_with(FstHandle &fst, bool connect, float weight_threshold,
+                         int32_t state_threshold, float delta) {
+  CerrCapture capture;
+  check_delta(delta, "epsilon removal");
+  check_threshold(weight_threshold, state_threshold, "epsilon removal");
+  auto &target = mutable_fst(fst, "epsilon removal");
+  check(target, "epsilon removal", capture);
+  const bool pruning = weight_threshold < std::numeric_limits<float>::infinity() ||
+                       state_threshold != fst::kNoStateId;
+  // With thresholds `fst::RmEpsilon` would prune by itself, without
+  // checking that the shortest distances converged, and would treat
+  // `connect` as set (rmepsilon.h); so it removes the epsilons here and
+  // the checked prune follows.
+  fst::RmEpsilon(&target, connect || pruning, TropicalWeight::Zero(),
+                 fst::kNoStateId, delta);
+  check(target, "epsilon removal", capture);
+  if (pruning) {
+    checked_prune(target, weight_threshold, state_threshold, delta,
+                  "epsilon removal prune", capture);
+  }
+  validate_fst(target, "epsilon removal", capture);
+}
+
+std::unique_ptr<FstHandle> rand_gen(const FstHandle &fst, int32_t max_length,
+                                    int32_t npath, bool weighted,
+                                    bool remove_total_weight, uint64_t seed,
+                                    bool log_prob) {
+  CerrCapture capture;
+  if (max_length < 0) fail("random generation: negative maximum length");
+  if (npath < 0) fail("random generation: negative path count");
+  check(*fst.fst, "random generation", capture);
+  auto out = std::make_unique<StdVectorFst>();
+  if (log_prob) {
+    const fst::LogProbArcSelector<StdArc> selector(seed);
+    const fst::RandGenOptions<fst::LogProbArcSelector<StdArc>> options(
+        selector, max_length, npath, weighted, remove_total_weight);
+    fst::RandGen(*fst.fst, out.get(), options);
+  } else {
+    const fst::UniformArcSelector<StdArc> selector(seed);
+    const fst::RandGenOptions<fst::UniformArcSelector<StdArc>> options(
+        selector, max_length, npath, weighted, remove_total_weight);
+    fst::RandGen(*fst.fst, out.get(), options);
+  }
+  validate_fst(*out, "random generation", capture);
+  return wrap(std::move(out));
+}
+
+// --- symbol tables ---------------------------------------------------------------
+
+rust::Vec<uint8_t> symbol_table_checksum(const SymbolTableData &table) {
+  CerrCapture capture;
+  auto symbols = to_symbol_table(table, "symbol table checksum");
+  // `CheckSummer::Digest()` (compat.h) is a raw 32-byte XOR buffer, not
+  // text: it crosses as bytes and the Rust side renders it as hex.
+  return to_bytes(symbols->LabeledCheckSum());
+}
+
+namespace {
+
+// A binary symbol table from a seekable stream of `size` bytes: its bounds
+// are checked before OpenFST reads it, so a forged size cannot become an
+// allocation or an over-read.
+SymbolTableData read_symbol_table_bounded(std::istream &stream, uint64_t size,
+                                          const std::string &source,
+                                          CerrCapture &capture) {
+  validate_symbol_table_bounded(stream, size);
+  stream.clear();
+  stream.seekg(0, std::ios_base::beg);
+  if (stream.fail()) fail("symbol table: cannot rewind " + source);
+  std::unique_ptr<fst::SymbolTable> table(fst::SymbolTable::Read(stream, source));
+  if (table == nullptr) fail("cannot read symbol table " + source, capture);
+  return snapshot_table(*table);
+}
+
+SymbolTableData read_symbol_table_text(std::istream &stream,
+                                       const std::string &name,
+                                       CerrCapture &capture) {
+  std::unique_ptr<fst::SymbolTable> table(
+      fst::SymbolTable::ReadText(stream, name));
+  if (table == nullptr) {
+    fail("cannot parse symbol table text " + name, capture);
+  }
+  return snapshot_table(*table);
+}
+
+}  // namespace
+
+SymbolTableData symbol_table_read_file(rust::Slice<const uint8_t> path) {
+  CerrCapture capture;
+  const std::string source = to_string(path);
+  auto file = open_for_reading(source);
+  const uint64_t size = stream_size(*file, source);
+  return read_symbol_table_bounded(*file, size, source, capture);
+}
+
+SymbolTableData symbol_table_read_bytes(rust::Slice<const uint8_t> bytes) {
+  CerrCapture capture;
+  MemoryStreamBuffer buffer(bytes.data(), bytes.size());
+  std::istream stream(&buffer);
+  return read_symbol_table_bounded(stream, bytes.size(), "<bytes>", capture);
+}
+
+SymbolTableData symbol_table_read_text_file(rust::Slice<const uint8_t> path) {
+  CerrCapture capture;
+  const std::string source = to_string(path);
+  auto file = open_for_reading(source);
+  // As `SymbolTable::ReadText(source)` does, the table is named after the
+  // file: the text format carries no name.
+  return read_symbol_table_text(*file, source, capture);
+}
+
+SymbolTableData symbol_table_read_text(rust::Slice<const uint8_t> text) {
+  CerrCapture capture;
+  std::istringstream stream(to_string(text));
+  return read_symbol_table_text(stream, "", capture);
+}
+
+void symbol_table_write_file(const SymbolTableData &table,
+                             rust::Slice<const uint8_t> path) {
+  CerrCapture capture;
+  const std::string sink = to_string(path);
+  auto symbols = to_symbol_table(table, "symbol table write");
+  std::ofstream file = open_for_writing(sink);
+  if (!symbols->Write(file)) {
+    fail("cannot write symbol table to " + sink, capture);
+  }
+  file.flush();
+  if (file.fail()) fail("cannot write symbol table to " + sink + ": stream error");
+}
+
+rust::Vec<uint8_t> symbol_table_write_bytes(const SymbolTableData &table) {
+  CerrCapture capture;
+  auto symbols = to_symbol_table(table, "symbol table write");
+  std::ostringstream stream(std::ios_base::out | std::ios_base::binary);
+  if (!symbols->Write(stream)) fail("cannot serialize symbol table", capture);
+  if (stream.fail()) fail("cannot serialize symbol table: stream error");
+  return to_bytes(stream.str());
+}
+
+void symbol_table_write_text_file(const SymbolTableData &table,
+                                  rust::Slice<const uint8_t> path) {
+  CerrCapture capture;
+  const std::string sink = to_string(path);
+  auto symbols = to_symbol_table(table, "symbol table write");
+  std::ofstream file = open_for_writing(sink);
+  if (!symbols->WriteText(file)) {
+    fail("cannot write symbol table text to " + sink, capture);
+  }
+  file.flush();
+  if (file.fail()) {
+    fail("cannot write symbol table text to " + sink + ": stream error");
+  }
+}
+
+rust::Vec<uint8_t> symbol_table_write_text(const SymbolTableData &table) {
+  CerrCapture capture;
+  auto symbols = to_symbol_table(table, "symbol table write");
+  std::ostringstream stream;
+  if (!symbols->WriteText(stream)) {
+    fail("cannot render symbol table text", capture);
+  }
+  if (stream.fail()) fail("cannot render symbol table text: stream error");
+  return to_bytes(stream.str());
 }
 
 // --- raw-pointer interop -----------------------------------------------------
