@@ -19,9 +19,10 @@
 //! flags as OpenFST itself.
 //!
 //! Metadata for dependents (`links = "openfst"`): `cargo:include` (the
-//! OpenFST include directory), `cargo:bridge_include` (the `bridge/` directory
-//! holding `bridge.h`), and `cargo:root` (this crate's root, which contains
-//! `bridge/bridge.h`).
+//! OpenFST include directory, or multiple directories joined with
+//! `std::env::join_paths` when `pkg-config` reports more than one),
+//! `cargo:bridge_include` (the `bridge/` directory holding `bridge.h`), and
+//! `cargo:root` (this crate's root, which contains `bridge/bridge.h`).
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -165,8 +166,28 @@ fn build_with_pkg_config(manifest_dir: &Path) {
                  installation prefix, or install OpenFST 1.8.5's pkg-config file."
             )
         });
-    if let Some(include) = library.include_paths.first() {
-        println!("cargo:include={}", include.display());
+    match library.include_paths.as_slice() {
+        [] => {}
+        [single] => println!("cargo:include={}", single.display()),
+        paths => match env::join_paths(paths) {
+            Ok(joined) => match joined.to_str() {
+                Some(text) => println!("cargo:include={text}"),
+                None => {
+                    println!(
+                        "cargo:warning=openfst-sys: pkg-config include paths {paths:?} \
+                         are not valid UTF-8; exporting only the first path in DEP_OPENFST_INCLUDE"
+                    );
+                    println!("cargo:include={}", paths[0].display());
+                }
+            },
+            Err(error) => {
+                println!(
+                    "cargo:warning=openfst-sys: cannot join pkg-config include paths \
+                     {paths:?} ({error}); exporting only the first path in DEP_OPENFST_INCLUDE"
+                );
+                println!("cargo:include={}", paths[0].display());
+            }
+        },
     }
 
     bridge_build(manifest_dir, &library.include_paths).compile("openfst_bridge");

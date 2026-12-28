@@ -48,7 +48,7 @@ directly:
 
 | Variable | Contents |
 | --- | --- |
-| `DEP_OPENFST_INCLUDE` | The OpenFST include directory (`<fst/fst.h>` resolves against it). |
+| `DEP_OPENFST_INCLUDE` | The OpenFST include directory (`<fst/fst.h>` resolves against it), or multiple directories joined with `std::env::join_paths` when `pkg-config` reports more than one (parse with `std::env::split_paths`; absent when `pkg-config` reports none). |
 | `DEP_OPENFST_BRIDGE_INCLUDE` | The `bridge/` directory holding `bridge.h` (include it as `<bridge.h>`). |
 | `DEP_OPENFST_ROOT` | The `openfst-sys` crate root, which contains `bridge/bridge.h`. |
 

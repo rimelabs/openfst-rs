@@ -52,7 +52,14 @@ fn opens_a_path_that_is_not_utf8() {
     let directory = tempfile::TempDir::new().unwrap();
     let name = OsStr::from_bytes(b"toy\xff.far");
     let path = directory.path().join(name);
-    std::fs::copy(testdata("toy_classify.far"), &path).unwrap();
+    if let Err(error) = std::fs::copy(testdata("toy_classify.far"), &path) {
+        // Filesystems that enforce UTF-8 names (such as APFS on macOS) reject
+        // invalid byte sequences with EILSEQ (92 on macOS).
+        if cfg!(target_os = "macos") && error.raw_os_error() == Some(92) {
+            return;
+        }
+        panic!("copying fixture to non-UTF-8 path failed: {error}");
+    }
     let far = Far::open(&path).unwrap();
     assert_eq!(
         far.entry_names().unwrap(),
@@ -62,6 +69,25 @@ fn opens_a_path_that_is_not_utf8() {
     let reported = far.path().expect("opened from a path");
     assert_eq!(reported.file_name(), Some(name));
     assert!(reported.to_string_lossy().ends_with("toy\u{fffd}.far"));
+}
+
+#[test]
+#[cfg(unix)]
+fn non_utf8_path_preserves_os_bytes_in_open_error() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let directory = tempfile::TempDir::new().unwrap();
+    let name = OsStr::from_bytes(b"missing\xff.far");
+    let path = directory.path().join(name);
+    match Far::open(&path) {
+        Err(Error::Open {
+            path: Some(reported),
+            ..
+        }) => {
+            assert_eq!(reported.file_name(), Some(name));
+        }
+        other => panic!("expected an open error carrying the raw OS path, got {other:?}"),
+    }
 }
 
 #[test]
