@@ -16,7 +16,7 @@ OpenFST
 Copyright 2005-2026 Google LLC
 
 Licensed under the Apache License, Version 2.0.
-https://www.openfst.org
+https://github.com/google-research/openfst
 
 The bundled OpenFST sources are unmodified apart from omitting files the
 bindings do not build (command-line tools, tests, and other extensions); see

@@ -1,6 +1,6 @@
 # openfst-rs
 
-Safe Rust bindings to [OpenFST](https://www.openfst.org) 1.8.5, the C++
+Safe Rust bindings to [OpenFST](https://github.com/google-research/openfst) 1.8.5, the C++
 weighted finite-state transducer library, with a trimmed copy of the
 library's source vendored in the repository so that `cargo build` needs
 nothing beyond a C++17 compiler. The bindings can also link against an

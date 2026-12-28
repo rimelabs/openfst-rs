@@ -1,6 +1,6 @@
 # openfst-sys
 
-Low-level [cxx](https://cxx.rs) bindings to [OpenFST](https://www.openfst.org)
+Low-level [cxx](https://cxx.rs) bindings to [OpenFST](https://github.com/google-research/openfst)
 1.8.5 and the build of the library itself. This crate is the FFI layer under
 the [`openfst`](https://crates.io/crates/openfst) crate; use that one unless
 you are writing C++ that must share FSTs with Rust.

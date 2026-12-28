@@ -1,4 +1,4 @@
-//! Safe Rust bindings to [OpenFST](https://www.openfst.org) 1.8.5, the C++
+//! Safe Rust bindings to [OpenFST](https://github.com/google-research/openfst) 1.8.5, the C++
 //! weighted finite-state transducer library: reading and writing FST
 //! archives (FARs) and `.fst` files, symbol tables, linear acceptors,
 //! composition, shortest paths, an encoded n-best search with a
