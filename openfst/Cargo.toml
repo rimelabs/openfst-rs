@@ -1,6 +1,6 @@
 [package]
 name = "openfst"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.88"
 license = "Apache-2.0"
@@ -29,7 +29,7 @@ default = ["vendored"]
 vendored = ["openfst-sys/vendored"]
 
 [dependencies]
-openfst-sys = { version = "0.1.0", path = "../openfst-sys", default-features = false }
+openfst-sys = { version = "0.1.1", path = "../openfst-sys", default-features = false }
 cxx = "1.0"
 
 [dev-dependencies]
