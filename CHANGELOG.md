@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `Fst::rm_epsilon`, `Fst::rm_epsilon_with`, and `n_best` / `NBestSearch` take
+  an epsilon-free fast path when an FST has no `(0, 0)` arcs, no duplicate
+  `(ilabel, olabel, nextstate)` arcs at any state, at most 32 arcs per state,
+  and member weights, matching OpenFST 1.8.5 `fst::RmEpsilon` bit-for-bit on
+  states, arcs, weights, and cached properties while avoiding epsilon-closure
+  setup.
+- `openfst-sys`'s `pkg-config` build mode now exports all reported include
+  directories in `DEP_OPENFST_INCLUDE` joined with `std::env::join_paths`
+  instead of only the first directory (single-path outputs are unchanged;
+  downstream build scripts that support multi-directory `pkg-config` setups
+  should split with `std::env::split_paths`).
+
+### Fixed
+
+- `FstView::properties` and `FstView::properties_with` no longer trigger an
+  out-of-bounds read in OpenFST 1.8.5's `ComputeProperties` when called on a
+  non-empty FST with no start state and weighted arcs.
+
 ## [0.1.0] - 2026-12-22
 
 ### Added

@@ -1282,6 +1282,149 @@ fst::ComposeFilter to_compose_filter(uint8_t filter, const char *operation) {
   }
 }
 
+// A state with more arcs than this is not scanned for duplicate arcs; its FST
+// falls back to OpenFST's `fst::RmEpsilon`.
+constexpr size_t kRmEpsilonDuplicateScanLimit = 32;
+
+// Bounds-checks `target`'s start state and every arc destination, and reports
+// whether `target` qualifies for the epsilon-free fast path (no `(0, 0)` arcs,
+// no duplicate `(ilabel, olabel, nextstate)` arcs at any state, at most
+// `kRmEpsilonDuplicateScanLimit` arcs per state, and all weights members).
+// When `noneps_in` is non-null and the FST qualifies, marks every state that
+// is the start state or has an incoming non-epsilon arc.
+bool scan_rm_epsilon_fast_path(const StdVectorFst &target,
+                               std::vector<uint8_t> *noneps_in,
+                               std::vector<StdArc> &arcs,
+                               const char *operation) {
+  const int32_t start = target.Start();
+  const int32_t num_states = target.NumStates();
+  if (start < 0 || start >= num_states) {
+    fail(std::string(operation) + ": start state " + std::to_string(start) +
+         " out of range");
+  }
+  if (noneps_in != nullptr) {
+    noneps_in->assign(static_cast<size_t>(num_states), 0);
+    (*noneps_in)[static_cast<size_t>(start)] = 1;
+  }
+
+  arcs.reserve(kRmEpsilonDuplicateScanLimit);
+  bool eligible = true;
+  for (int32_t state = 0; state < num_states; ++state) {
+    if (eligible && (!target.Final(state).Member() ||
+                     target.NumArcs(state) > kRmEpsilonDuplicateScanLimit)) {
+      eligible = false;
+    }
+    arcs.clear();
+    for (fst::ArcIterator<StdVectorFst> it(target, state); !it.Done();
+         it.Next()) {
+      const StdArc &arc = it.Value();
+      if (arc.nextstate < 0 || arc.nextstate >= num_states) {
+        fail(std::string(operation) + ": arc from state " +
+             std::to_string(state) + " leads to state " +
+             std::to_string(arc.nextstate) + " out of range");
+      }
+      if (!eligible) continue;
+      if ((arc.ilabel == 0 && arc.olabel == 0) || !arc.weight.Member()) {
+        eligible = false;
+        continue;
+      }
+      for (const StdArc &seen : arcs) {
+        if (seen.ilabel == arc.ilabel && seen.olabel == arc.olabel &&
+            seen.nextstate == arc.nextstate) {
+          eligible = false;
+          break;
+        }
+      }
+      if (!eligible) continue;
+      if (noneps_in != nullptr) {
+        (*noneps_in)[static_cast<size_t>(arc.nextstate)] = 1;
+      }
+      arcs.push_back(arc);
+    }
+  }
+  return eligible;
+}
+
+// Epsilon removal, bit-exact with `fst::RmEpsilon(&target, connect,
+// TropicalWeight::Zero(), fst::kNoStateId, delta)`. On an FST with no
+// `(0, 0)` arcs, no duplicate `(ilabel, olabel, nextstate)` arcs at any state,
+// every state within `kRmEpsilonDuplicateScanLimit` arcs, and member weights,
+// `fst::RmEpsilon` only normalizes weights through `Times(One(), w)` /
+// `Plus(Zero(), Times(One(), final))`, reverses each expanded state's arcs in
+// its state-expansion order, deletes arcs of states with no incoming
+// non-epsilon arc when connecting, applies `RmEpsilonProperties`, and connects
+// when requested. Doing that directly avoids OpenFST's `AutoQueue`,
+// `DfsVisit`, `ShortestDistance`, and `unordered_map` allocations while
+// matching states, arcs, weights, and cached property bits identically.
+void rm_epsilon_impl(StdVectorFst &target, bool connect, float delta,
+                     const char *operation, CerrCapture &capture) {
+  check(target, operation, capture);
+  const int32_t start = target.Start();
+  if (start == fst::kNoStateId) return;
+  const int32_t num_states = target.NumStates();
+
+  std::vector<uint8_t> noneps_in;
+  std::vector<StdArc> arcs;
+  if (!scan_rm_epsilon_fast_path(target, connect ? &noneps_in : nullptr, arcs,
+                                 operation)) {
+    fst::RmEpsilon(&target, connect, TropicalWeight::Zero(), fst::kNoStateId,
+                   delta);
+    check(target, operation, capture);
+    return;
+  }
+
+  // Match `fst::RmEpsilon`'s state-expansion order on an epsilon-free graph so
+  // cached property bits (`kNotAcceptor`, `kAcyclic`, `kTopSorted`) match
+  // identically: reverse state order when `kTopSorted`, otherwise DFS root
+  // order (`start`, then `0..num_states` skipping `start`).
+  const auto expand_state = [&](int32_t state) {
+    if (connect && !noneps_in[static_cast<size_t>(state)]) return;
+    arcs.clear();
+    for (fst::ArcIterator<StdVectorFst> it(target, state); !it.Done();
+         it.Next()) {
+      arcs.push_back(it.Value());
+    }
+    target.SetFinal(state,
+                    fst::Plus(TropicalWeight::Zero(),
+                              fst::Times(TropicalWeight::One(),
+                                         target.Final(state))));
+    target.DeleteArcs(state);
+    target.ReserveArcs(state, arcs.size());
+    for (auto it = arcs.rbegin(); it != arcs.rend(); ++it) {
+      StdArc arc = *it;
+      arc.weight = fst::Times(TropicalWeight::One(), arc.weight);
+      target.AddArc(state, arc);
+    }
+  };
+
+  if (target.Properties(fst::kTopSorted, false) & fst::kTopSorted) {
+    for (int32_t state = num_states - 1; state >= 0; --state) {
+      expand_state(state);
+    }
+  } else {
+    expand_state(start);
+    for (int32_t state = 0; state < num_states; ++state) {
+      if (state != start) expand_state(state);
+    }
+  }
+
+  if (connect) {
+    for (int32_t state = 0; state < num_states; ++state) {
+      if (!noneps_in[static_cast<size_t>(state)]) {
+        target.DeleteArcs(state);
+      }
+    }
+  }
+
+  target.SetProperties(
+      fst::RmEpsilonProperties(target.Properties(fst::kFstProperties, false)),
+      fst::kFstProperties);
+  if (connect) {
+    fst::Connect(&target);
+  }
+  check(target, operation, capture);
+}
+
 // A weight threshold of +inf (semiring zero) means no pruning; anything
 // else must be a member.
 void check_threshold(float weight_threshold, int32_t state_threshold,
@@ -1641,6 +1784,27 @@ uint64_t fst_num_arcs_total(const FstHandle &fst) {
 }
 
 uint64_t fst_properties(const FstHandle &fst, uint64_t mask, bool test) {
+  // OpenFST 1.8.5's `ComputeProperties` (`test-properties.h`) skips `DfsVisit`
+  // when `Start() == kNoStateId`, leaving `scc` empty, and then indexes
+  // `scc[s]` on the first weighted arc whenever any DFS or cycle-weight bit is
+  // in `mask`. Split the query on a startless non-empty FST so `scc` is never
+  // indexed; with no start state no cycle is reachable (`kUnweightedCycles`).
+  constexpr uint64_t kDfsProps =
+      fst::kCyclic | fst::kAcyclic | fst::kInitialCyclic |
+      fst::kInitialAcyclic | fst::kAccessible | fst::kNotAccessible |
+      fst::kCoAccessible | fst::kNotCoAccessible;
+  constexpr uint64_t kCycleWeightProps =
+      fst::kWeightedCycles | fst::kUnweightedCycles;
+  if (test && fst.fst->Start() == fst::kNoStateId && fst.fst->NumStates() > 0 &&
+      (mask & (kDfsProps | kCycleWeightProps)) != 0) {
+    const uint64_t dfs_mask = mask & kDfsProps;
+    const uint64_t dfs =
+        dfs_mask != 0 ? fst.fst->Properties(dfs_mask, true) : 0;
+    const uint64_t rest_mask = mask & ~(kDfsProps | kCycleWeightProps);
+    const uint64_t rest =
+        rest_mask != 0 ? fst.fst->Properties(rest_mask, true) : 0;
+    return (dfs | rest | (mask & fst::kUnweightedCycles)) & mask;
+  }
   return fst.fst->Properties(mask, test);
 }
 
@@ -1846,8 +2010,8 @@ void fst_arc_sort(FstHandle &fst, bool by_input) {
 void fst_rm_epsilon(FstHandle &fst) {
   CerrCapture capture;
   auto &target = mutable_fst(fst, "epsilon removal");
-  fst::RmEpsilon(&target);
-  check(target, "epsilon removal", capture);
+  rm_epsilon_impl(target, /*connect=*/true, fst::kShortestDelta,
+                  "epsilon removal", capture);
 }
 
 void fst_prune(FstHandle &fst, float threshold) {
@@ -1919,8 +2083,8 @@ std::unique_ptr<NBestSearch> n_best_search(const FstHandle &lattice,
     checked_prune(work, prune_threshold, fst::kNoStateId, delta,
                   "n-best prune", capture);
   }
-  fst::RmEpsilon(&work);
-  check(work, "n-best epsilon removal", capture);
+  rm_epsilon_impl(work, /*connect=*/true, fst::kShortestDelta,
+                  "n-best epsilon removal", capture);
   if (work.Start() == fst::kNoStateId) return search;
 
   // Label pairs become single symbols so that determinization keeps the
@@ -2465,21 +2629,44 @@ void fst_rm_epsilon_with(FstHandle &fst, bool connect, float weight_threshold,
   check_delta(delta, "epsilon removal");
   check_threshold(weight_threshold, state_threshold, "epsilon removal");
   auto &target = mutable_fst(fst, "epsilon removal");
-  check(target, "epsilon removal", capture);
   const bool pruning = weight_threshold < std::numeric_limits<float>::infinity() ||
                        state_threshold != fst::kNoStateId;
   // With thresholds `fst::RmEpsilon` would prune by itself, without
   // checking that the shortest distances converged, and would treat
   // `connect` as set (rmepsilon.h); so it removes the epsilons here and
   // the checked prune follows.
-  fst::RmEpsilon(&target, connect || pruning, TropicalWeight::Zero(),
-                 fst::kNoStateId, delta);
-  check(target, "epsilon removal", capture);
+  rm_epsilon_impl(target, connect || pruning, delta, "epsilon removal",
+                  capture);
   if (pruning) {
     checked_prune(target, weight_threshold, state_threshold, delta,
                   "epsilon removal prune", capture);
   }
   validate_fst(target, "epsilon removal", capture);
+}
+
+void fst_rm_epsilon_reference(FstHandle &fst, bool connect, float delta) {
+  CerrCapture capture;
+  check_delta(delta, "epsilon removal");
+  auto &target = mutable_fst(fst, "epsilon removal");
+  check(target, "epsilon removal", capture);
+  if (target.Start() == fst::kNoStateId) return;
+  std::vector<StdArc> arcs;
+  (void)scan_rm_epsilon_fast_path(target, nullptr, arcs, "epsilon removal");
+  fst::RmEpsilon(&target, connect, TropicalWeight::Zero(), fst::kNoStateId,
+                 delta);
+  check(target, "epsilon removal", capture);
+}
+
+bool fst_rm_epsilon_fast_eligible(const FstHandle &fst) {
+  CerrCapture capture;
+  if (fst.vector == nullptr) {
+    fail("epsilon removal: this FST is immutable (ConstFst)");
+  }
+  check(*fst.vector, "epsilon removal", capture);
+  if (fst.vector->Start() == fst::kNoStateId) return true;
+  std::vector<StdArc> arcs;
+  return scan_rm_epsilon_fast_path(*fst.vector, nullptr, arcs,
+                                   "epsilon removal");
 }
 
 std::unique_ptr<FstHandle> rand_gen(const FstHandle &fst, int32_t max_length,

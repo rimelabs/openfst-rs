@@ -378,6 +378,14 @@ pub mod bridge {
             state_threshold: i32,
             delta: f32,
         ) -> Result<()>;
+        #[doc(hidden)]
+        fn fst_rm_epsilon_reference(
+            fst: Pin<&mut FstHandle>,
+            connect: bool,
+            delta: f32,
+        ) -> Result<()>;
+        #[doc(hidden)]
+        fn fst_rm_epsilon_fast_eligible(fst: &FstHandle) -> Result<bool>;
         /// `fst::RandGen` into a new `VectorFst`, validated, with a
         /// `LogProbArcSelector` (`log_prob`) or `UniformArcSelector` seeded
         /// with `seed`.

@@ -280,6 +280,10 @@ void fst_prune_with(FstHandle &fst, float weight_threshold,
                     int32_t state_threshold, float delta);
 void fst_rm_epsilon_with(FstHandle &fst, bool connect, float weight_threshold,
                          int32_t state_threshold, float delta);
+// Plain `fst::RmEpsilon` without the epsilon-free fast path.
+void fst_rm_epsilon_reference(FstHandle &fst, bool connect, float delta);
+// Whether `fst` qualifies for the epsilon-free `rm_epsilon` fast path.
+bool fst_rm_epsilon_fast_eligible(const FstHandle &fst);
 std::unique_ptr<FstHandle> rand_gen(const FstHandle &fst, int32_t max_length,
                                     int32_t npath, bool weighted,
                                     bool remove_total_weight, uint64_t seed,

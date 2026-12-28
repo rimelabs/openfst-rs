@@ -5,7 +5,6 @@
 //! `extern "C"` entry points `src/cpp.rs` declares.
 
 use std::env;
-use std::path::PathBuf;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
@@ -31,8 +30,12 @@ fn main() {
         .file("cpp/raw_bench.cc");
     // Absent only when pkg-config reported no include path, in which case
     // the headers are on the compiler's default search path.
-    if let Some(include) = env::var_os("DEP_OPENFST_INCLUDE").map(PathBuf::from) {
-        build.include(include);
+    if let Some(includes) = env::var_os("DEP_OPENFST_INCLUDE") {
+        for include in env::split_paths(&includes) {
+            if !include.as_os_str().is_empty() {
+                build.include(include);
+            }
+        }
     }
     build.compile("openfst_raw_bench");
 }
